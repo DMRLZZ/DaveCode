@@ -14,6 +14,7 @@ for (const box of document.querySelectorAll('[data-copy]')) {
 }
 
 // Offer the installer for this computer first.
+const scope = document.querySelector('[data-os-downloads]') ?? document;
 const platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
 const os = /win/i.test(platform)
   ? 'windows'
@@ -22,14 +23,16 @@ const os = /win/i.test(platform)
     : /linux/i.test(platform) && !/android/i.test(navigator.userAgent)
       ? 'linux'
       : undefined;
-const mine = os && document.querySelector(`.platform[data-os="${os}"]`);
+const mine = os && scope.querySelector(`.platform[data-os="${os}"]`);
 const download = document.getElementById('download');
-if (mine && download) {
+if (mine?.getAttribute('href') && download) {
   mine.classList.add('mine');
   download.href = mine.href;
   download.textContent = `Download for ${mine.querySelector('h3')?.textContent}`;
   const hint = document.getElementById('download-hint');
-  if (hint) hint.innerHTML = 'Also for <a href="#download-all">other platforms</a> and as a CLI.';
+  if (hint && document.querySelectorAll('[data-os-downloads] .platform[href]').length > 1) {
+    hint.innerHTML = 'Also for <a href="#download-all">other platforms</a> and as a CLI.';
+  }
 }
 
 // Motion: the intro, line reveals, the live terminal, typing panes and scroll effects. With
@@ -123,6 +126,53 @@ async function runPane(pane, delay) {
   out.classList.add('on');
 }
 
+/** Cycle the Davedit hero studio preview through script cut, DSP pass and export, with Pause/Play. */
+async function runStudioDemo(demo) {
+  const toggle = demo.querySelector('[data-demo-toggle]');
+  const logItems = [...demo.querySelectorAll('.demo-log li')];
+  const cutPhrase = demo.querySelector('.script-excerpt del');
+  const rail = demo.querySelector('.playhead-rail');
+  if (!logItems.length) return;
+
+  let paused = false;
+  let visible = false;
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+  }).observe(demo);
+
+  const applyFinalState = () => {
+    for (const item of logItems) item.classList.add('on');
+    if (cutPhrase) cutPhrase.style.opacity = '0.45';
+    rail?.style.setProperty('--pos', '0.86');
+  };
+
+  toggle?.addEventListener('click', () => {
+    paused = !paused;
+    demo.classList.toggle('paused', paused);
+    toggle.textContent = paused ? 'Play' : 'Pause';
+    if (paused) applyFinalState();
+  });
+
+  const stages = [
+    { activeStep: 0, pos: '0.18', delOpacity: '0.95' },
+    { activeStep: 1, pos: '0.52', delOpacity: '0.45' },
+    { activeStep: 2, pos: '0.86', delOpacity: '0.45' },
+  ];
+
+  for (;;) {
+    for (const stage of stages) {
+      while (!visible || document.hidden || paused) await wait(300);
+      for (const item of logItems) {
+        const step = Number(item.dataset.step ?? '0');
+        item.classList.toggle('on', step <= stage.activeStep);
+      }
+      if (cutPhrase) cutPhrase.style.opacity = stage.delOpacity;
+      rail?.style.setProperty('--pos', stage.pos);
+      await wait(stage.activeStep === 2 ? 2400 : 1400);
+    }
+  }
+}
+
 if (!reduce && 'IntersectionObserver' in window) {
   root.classList.add('motion');
   if (root.classList.contains('play-intro')) {
@@ -176,33 +226,36 @@ if (!reduce && 'IntersectionObserver' in window) {
   );
   for (const section of pending) sections.observe(section);
 
-  const term = document.querySelector('.hero .term');
+  const term = document.querySelector('.hero .term:not(.studio-demo)');
   if (term) void runTerminal(term);
+  const studioDemo = document.querySelector('.hero .studio-demo');
+  if (studioDemo) void runStudioDemo(studioDemo);
+  const heroVisual = studioDemo ?? term;
 
   // The terminal leans toward the pointer; cards light up under it.
   if (window.matchMedia('(pointer: fine)').matches) {
     const hero = document.querySelector('.hero');
     let pointer;
     hero?.addEventListener('pointermove', (event) => {
-      if (!term) return;
+      if (!heroVisual) return;
       // One update per frame, however fast the pointer events arrive.
       if (!pointer) {
         requestAnimationFrame(() => {
-          const box = term.getBoundingClientRect();
+          const box = heroVisual.getBoundingClientRect();
           const x = (pointer.clientX - (box.left + box.width / 2)) / box.width;
           const y = (pointer.clientY - (box.top + box.height / 2)) / box.height;
-          term.style.setProperty('--tilt-y', `${(x * 5).toFixed(2)}deg`);
-          term.style.setProperty('--tilt-x', `${(-y * 5).toFixed(2)}deg`);
+          heroVisual.style.setProperty('--tilt-y', `${(x * 5).toFixed(2)}deg`);
+          heroVisual.style.setProperty('--tilt-x', `${(-y * 5).toFixed(2)}deg`);
           pointer = undefined;
         });
       }
       pointer = event;
     });
     hero?.addEventListener('pointerleave', () => {
-      term?.style.setProperty('--tilt-x', '0deg');
-      term?.style.setProperty('--tilt-y', '0deg');
+      heroVisual?.style.setProperty('--tilt-x', '0deg');
+      heroVisual?.style.setProperty('--tilt-y', '0deg');
     });
-    for (const card of document.querySelectorAll('.pane, .platform')) {
+    for (const card of document.querySelectorAll('.pane, .platform:not(.soon), .studio-card')) {
       card.addEventListener('pointermove', (event) => {
         const box = card.getBoundingClientRect();
         card.style.setProperty('--mx', `${event.clientX - box.left}px`);

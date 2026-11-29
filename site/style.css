@@ -106,6 +106,7 @@ code {
   font-size: 14px;
   color: var(--muted);
 }
+.nav nav a[aria-current="page"],
 .nav nav a:hover,
 .footer nav a:hover {
   color: var(--fg);
@@ -176,7 +177,10 @@ code {
   font-family: var(--mono);
   font-size: 13px;
 }
-.download .caption a {
+.download .caption a,
+.davedit-band .caption a,
+.questions p a,
+a.underline {
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -791,12 +795,14 @@ h2 {
   translate: none;
 }
 .pane,
-.platform {
+.platform,
+.studio-card {
   position: relative;
   overflow: hidden;
 }
 .pane::before,
-.platform::before {
+.platform::before,
+.studio-card::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -810,7 +816,8 @@ h2 {
   pointer-events: none;
 }
 .pane:hover::before,
-.platform:hover::before {
+.platform:not(.soon):hover::before,
+.studio-card:hover::before {
   opacity: 1;
 }
 .platform {
@@ -818,11 +825,241 @@ h2 {
     transform 0.4s var(--ease),
     border-color 0.3s;
 }
-.motion .shown .platform:hover {
+.platform.soon {
+  opacity: 0.52;
+  cursor: default;
+}
+.platform.soon:hover {
+  border-color: var(--line);
+}
+.motion .shown .platform:not(.soon):hover {
   translate: 0 -4px;
   transition:
     translate 0.4s var(--ease),
     border-color 0.3s;
+}
+
+/* Davedit spotlight & studio preview */
+.davedit-band {
+  padding-block: 112px;
+}
+.davedit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 56px;
+  align-items: center;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+.eyebrow img {
+  flex: none;
+}
+.eyebrow i {
+  font-style: normal;
+  color: var(--dim);
+}
+.studio-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.studio-card .term-bar img {
+  flex: none;
+}
+.studio-card .term-bar p {
+  margin-left: 4px;
+}
+.badge-mono {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.studio-card-body {
+  padding: 20px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.spec-rows {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.spec-rows > div {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.spec-rows > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.spec-rows dt {
+  color: var(--dim);
+}
+.spec-rows dd {
+  margin: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.tracks {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #050505;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.track {
+  display: grid;
+  grid-template-columns: 2.6em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.track-label {
+  color: var(--dim);
+}
+.track-lane {
+  position: relative;
+  height: 22px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  border-radius: 4px;
+  background: var(--raised);
+  border: 1px solid #2b2b2b;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clip.active {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+  font-weight: 500;
+}
+.clip.muted {
+  background: #0d0d0d;
+  border-color: var(--line);
+  color: var(--dim);
+}
+.playhead-rail {
+  position: absolute;
+  inset: 8px 12px 8px calc(12px + 2.6em + 8px);
+  container-type: inline-size;
+  pointer-events: none;
+  z-index: 2;
+}
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1.5px;
+  background: var(--fg);
+  opacity: 0.85;
+  transform: translateX(calc(var(--pos, 0.86) * (100cqi - 2px)));
+  transition: transform 0.35s var(--ease);
+}
+.demo-toggle {
+  margin-left: auto;
+  background: var(--raised);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.demo-toggle:hover {
+  color: var(--fg);
+  border-color: #333;
+}
+.studio-demo .term-bar p {
+  margin-left: 0;
+}
+.script-excerpt {
+  margin-top: 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #060606;
+  font-family: Geist, system-ui, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.script-excerpt del {
+  color: var(--dim);
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
+  transition: opacity 0.3s ease;
+}
+.demo-log {
+  list-style: none;
+  padding: 14px 0;
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+}
+.demo-log li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  transition:
+    opacity 0.25s ease,
+    color 0.25s ease;
+}
+.demo-log li.on {
+  color: var(--muted);
+}
+.demo-log li.on b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.demo-log li.done-line.on {
+  color: #9ece6a;
+}
+.demo-log li:not(.on) {
+  opacity: 0.35;
+}
+.motion .studio-card {
+  opacity: 0;
+  translate: 0 20px;
+  transition:
+    opacity 0.8s var(--ease) 0.12s,
+    translate 0.8s var(--ease) 0.12s,
+    border-color 0.3s;
+}
+.motion .shown .studio-card {
+  opacity: 1;
+  translate: none;
 }
 
 /* A large bird that draws itself as the download section scrolls by. */
@@ -892,7 +1129,8 @@ h2 {
     padding-left: 0;
     border-left: 0;
   }
-  .start {
+  .start,
+  .davedit-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 40px;
   }
@@ -922,6 +1160,21 @@ h2 {
     font-size: 11.5px;
     padding: 18px 14px;
   }
+  .studio-card-body {
+    padding: 18px 16px;
+  }
+  .spec-rows > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .studio-demo .term-bar {
+    gap: 8px;
+  }
+  .studio-demo .term-bar p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .bird {
     width: 48px;
     height: 48px;
@@ -932,6 +1185,8 @@ h2 {
   .agents,
   .why,
   .start,
+  .download,
+  .davedit-band,
   .faq {
     padding-block: 80px;
   }
@@ -945,10 +1200,14 @@ h2 {
     scroll-behavior: auto;
   }
   .big-bird,
-  .progress {
+  .progress,
+  .demo-toggle {
     display: none;
   }
   .caret {
     animation: none;
+  }
+  .playhead {
+    transition: none;
   }
 }
