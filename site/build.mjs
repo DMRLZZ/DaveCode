@@ -3,6 +3,7 @@ import { cpSync, mkdirSync } from 'node:fs';
 mkdirSync(new URL('./dist/', import.meta.url), { recursive: true });
 for (const name of [
   'index.html',
+  'davedit.html',
   'privacy.html',
   'style.css',
   'main.js',
