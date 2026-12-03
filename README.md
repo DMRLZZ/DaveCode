@@ -46,16 +46,17 @@ The first run shows the logo, lets you pick a dark or light look, signs you in t
 account in the browser (Google, GitHub or email) and connects your first agent with its official
 login.
 
-The desktop app opens on real terminals: open a shell or any agent CLI you use (Claude Code,
-Codex, Antigravity, OpenCode, Gemini CLI, Copilot and more) in your project, with the logins
-those CLIs already have, or talk to Claude Code, Codex or Antigravity in a **chat** that shows the
-diff of every edit. A first-run setup picks your default agent, YOLO mode, theme, shell and
-notifications. Split, resize, rename, maximize and
-minimize the panes like in a tiling terminal; the sidebar keeps every session in reach.
-**Orchestrate** splits one objective across your agents, each in its own git worktree, shows
-what every one of them is doing in a live card, and applies the result only when you say so.
-**Isolated** sessions and the **Changes** panel let several agents work on one project and ship
-it.
+The desktop app needs no sign-in and opens straight on real terminals, back on the folders and
+splits you left. Open a shell or any agent CLI you use (Claude Code, Codex, Antigravity,
+OpenCode, Gemini CLI, Copilot and more) with the logins those CLIs already have, in one folder
+or several at once (**+** or `Ctrl+O`). Split, resize, rename, maximize and minimize the panes
+like in a tiling terminal; the sidebar keeps every folder and session in reach, and **Settings**
+holds your default agent, YOLO mode, theme, shell and notifications.
+**Orchestrate** hands one objective to a lead agent that splits it, picks Claude Code, Codex or
+Antigravity for each part and says why, and shows every agent's work in a live card. It works
+in any folder: without git the agents edit in place, and in a git repository each task can run
+in its own worktree that you apply when you say so. **Isolated** sessions and the **Changes**
+panel let several agents work on one project and ship it.
 New here? Read the [guide](docs/GUIDE.md).
 
 ![The DaveCode desktop terminal](docs/assets/desktop.png)
