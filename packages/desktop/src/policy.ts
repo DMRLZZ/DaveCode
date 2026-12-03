@@ -32,10 +32,17 @@ export const backendErrorSchema = z.object({
 export const startSchema = z.object({
   type: z.literal('start'),
   project: z.string().min(1),
+  projects: z.array(z.string().min(1)).optional(),
   home: z.string().min(1),
   token: z.string().min(32),
   cli: z.string().min(1),
   dashboard: z.string().min(1),
+});
+
+export const projectsUpdateSchema = z.object({
+  type: z.literal('projects'),
+  projects: z.array(z.string().min(1)),
+  active: z.string().min(1).optional(),
 });
 
 export function sameOrigin(value: string, origin: string | undefined): boolean {

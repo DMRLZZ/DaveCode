@@ -36,7 +36,7 @@ export type Preferences = z.infer<typeof preferencesSchema>;
 
 export const DEFAULT_PREFERENCES: Preferences = {
   version: 1,
-  onboarded: false,
+  onboarded: true,
   workMode: 'terminal',
   defaultAgent: 'claude',
   yolo: false,
@@ -45,7 +45,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   shell: 'auto',
   rightClick: 'paste',
   notifications: { enabled: true, sound: 'chime' },
-  localMode: false,
+  localMode: true,
 };
 
 export const preferencesFile = (userData: string) => join(userData, 'preferences.json');

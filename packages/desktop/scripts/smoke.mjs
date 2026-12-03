@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ const temp = await mkdtemp(join(tmpdir(), 'davecode-desktop-acceptance-'));
 const project = join(temp, 'project');
 const brain = join(project, '.davecode');
 const output = join(root, 'release/smoke');
+await rm(output, { recursive: true, force: true });
 await mkdir(brain, { recursive: true });
 await writeFile(join(brain, 'STATE.md'), '# Acceptance project\n');
 await writeFile(join(brain, 'ARCHITECTURE.md'), '# Acceptance architecture\n');
@@ -38,9 +39,13 @@ try {
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: 'inherit', windowsHide: false });
     const timeout = setTimeout(() => {
-      child.kill();
+      if (child.pid && process.platform === 'win32') {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        child.kill();
+      }
       reject(new Error('Desktop acceptance timed out'));
-    }, 60_000);
+    }, 120_000);
     child.once('error', (error) => {
       clearTimeout(timeout);
       reject(error);

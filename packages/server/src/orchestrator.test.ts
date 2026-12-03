@@ -349,3 +349,40 @@ describe('GET /api/orchestrator/runs/:id/output', () => {
     expect(response.json().error.code).toBe('not_found');
   });
 });
+
+describe('multi-folder ?project= routing', () => {
+  it('routes to the requested project, rejects malformed ids with 400 and unknown ids with 404', async () => {
+    fixture = makeTestEngine();
+    const svcA = service({
+      list: vi.fn(() => [run({ id: 'run-a', projectId: 'aaaaaaaaaaaaaaaa' })]),
+    });
+    const svcB = service({
+      list: vi.fn(() => [run({ id: 'run-b', projectId: 'bbbbbbbbbbbbbbbb' })]),
+    });
+    app = await buildGateway(fixture.engine, {
+      resolveOrchestrator: (projectId) => {
+        if (projectId === 'aaaaaaaaaaaaaaaa') return svcA;
+        if (projectId === 'bbbbbbbbbbbbbbbb') return svcB;
+        return projectId === undefined ? svcA : undefined;
+      },
+    });
+
+    const a = await app.inject('/api/orchestrator/runs?project=aaaaaaaaaaaaaaaa');
+    expect(a.statusCode).toBe(200);
+    expect(a.json().runs[0].id).toBe('run-a');
+
+    const b = await app.inject('/api/orchestrator/runs?project=bbbbbbbbbbbbbbbb');
+    expect(b.statusCode).toBe(200);
+    expect(b.json().runs[0].id).toBe('run-b');
+
+    for (const bad of ['../etc', 'C:\\repo', 'AAAAAAAAAAAAAAAA', 'short']) {
+      const res = await app.inject(`/api/orchestrator/runs?project=${encodeURIComponent(bad)}`);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('invalid_query');
+    }
+
+    const unknown = await app.inject('/api/orchestrator/runs?project=0000000000000000');
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json().error.code).toBe('not_found');
+  });
+});

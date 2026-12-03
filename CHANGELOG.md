@@ -6,6 +6,53 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
+This release turns the desktop app into a focused studio: it opens straight on your folders,
+works in any folder with or without git, lets the lead agent pick the right agent for each part
+of an objective, and makes it hard to lose a running session by accident.
+
+### Added
+
+- **Orchestrate without git.** A new `direct` workspace mode runs tasks one after another inside
+  the project folder and records the files each one changed from a content snapshot; no
+  `git init`, branch or commit needed. `auto` (the default) uses worktrees in a git repository
+  with at least one commit and falls back to `direct` everywhere else. In a git repository the
+  bar switches between **Local** and **Worktree**.
+- **Automatic agent choice.** The planner knows what Claude Code, Codex and Antigravity are each
+  good at, decides on its own whether an objective needs one task or several, and every task
+  card shows why that agent got it, with a button to open that agent in an interactive
+  terminal.
+- **Several folders at once.** Open two or more projects with **+** or `Ctrl+O` without
+  restarting the backend or closing a terminal. `/api/orchestrator/*` and `/api/changes/*` take
+  `?project=<id>`.
+- **Back where you left.** The app reopens on your folders, sessions and splits, with no welcome
+  page, `.davecode/` prompt or sign-in screen.
+- **Settings in the workspace**, in a modal, and one **+** menu per folder for every session kind.
+
+### Changed
+
+- The desktop app no longer shows the dashboard pages, Connections, the Chats tab, the first-run
+  setup or the large **New Claude Code** button. The terminal version and `davecode app` are
+  unchanged.
+- New desktop workspaces start orchestrator runs in **Local** mode (agents edit the folder
+  directly) with **Full access** (agents may run builds, installs and tests with your
+  permissions). Switch to **Worktree** and **Edit only** in the bar; the choice is remembered.
+- Notifications fire only after you send something to a pane (Enter) and the agent then works
+  for a while: start-up banners, resizes, readline bells and window titles split across output
+  chunks no longer raise false alarms.
+
+### Fixed
+
+- Mouse Back/Forward buttons, trackpad swipes and back shortcuts could navigate away from the
+  workspace and kill every terminal.
+- Closing the window with sessions running now asks first, and a pane with a live agent needs a
+  second click (**Close?**) to close.
+- Pane and orchestrator worktree folders are keyed case-insensitively on Windows; folders made
+  by 0.9.0 and older are still found, so unmerged isolated panes survive the upgrade.
+- Direct runs keep the list of files a failed or cancelled task had already changed; a removed
+  folder releases its services; a terminal for an unknown project id is refused.
+
 ## [0.9.0] - 2026-11-17
 
 This release adds a first-run setup, every major CLI agent, a chat mode with diffs, and the

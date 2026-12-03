@@ -36,18 +36,43 @@ function changesError(error: unknown): ChangesError | undefined {
 }
 
 type Params = { Params: { id: string } };
+const PROJECT_ID = /^[a-f0-9]{16}$/;
+
+function queryProject(query: unknown): string | undefined | null {
+  if (!query || typeof query !== 'object' || !('project' in query)) return undefined;
+  const value = (query as { project?: unknown }).project;
+  if (value === undefined || value === '') return undefined;
+  if (typeof value !== 'string' || !PROJECT_ID.test(value)) return null;
+  return value;
+}
 
 /**
  * Changes review: `/api/changes/*`. Registered only when the host gave the gateway a
- * `ChangesService`; every decision is the service's, these routes only translate HTTP.
+ * `ChangesService` (or multi-project resolver); every decision is the service's, these routes
+ * only translate HTTP.
  */
 export function registerChangesRoutes(
   app: FastifyInstance,
   engine: Engine,
   changes?: ChangesService,
+  resolveChanges?: (projectId?: string) => ChangesService | undefined,
 ): void {
-  if (!changes) return;
+  if (!changes && !resolveChanges) return;
   const { audit } = engine;
+
+  const pick = (reply: FastifyReply, query: unknown): ChangesService | null => {
+    const project = queryProject(query);
+    if (project === null) {
+      sendApiError(reply, 400, 'invalid_query', '`project` must be a 16-hex project id');
+      return null;
+    }
+    const service = resolveChanges ? resolveChanges(project) : changes;
+    if (!service) {
+      sendApiError(reply, 404, 'not_found', 'Changes review is unavailable for this project.');
+      return null;
+    }
+    return service;
+  };
 
   /** Runs `work`, mapping `ChangesError` refusals to the `/api` envelope. */
   const guarded = async <T>(reply: FastifyReply, work: () => Promise<T>) => {
@@ -78,16 +103,20 @@ export function registerChangesRoutes(
     return undefined;
   };
 
-  app.get('/api/changes/workspaces', async (_request, reply) => {
+  app.get('/api/changes/workspaces', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const result = await guarded(reply, () => changes.list());
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
+    const result = await guarded(reply, () => svc.list());
     return result.ok ? { workspaces: result.value } : result.reply;
   });
 
   app.post('/api/changes/workspaces', async (request, reply) => {
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const input = body(createWorkspaceSchema, request.body, reply);
     if (!input) return reply;
-    const result = await guarded(reply, () => changes.create(input));
+    const result = await guarded(reply, () => svc.create(input));
     if (!result.ok) return result.reply;
     audit.record({ actor: 'api', action: 'changes.create', target: result.value.id });
     return reply.code(201).send(result.value);
@@ -95,16 +124,20 @@ export function registerChangesRoutes(
 
   app.get<Params>('/api/changes/workspaces/:id', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const id = workspaceId(request.params.id, reply);
     if (!id) return reply;
-    const result = await guarded(reply, () => changes.get(id));
+    const result = await guarded(reply, () => svc.get(id));
     return result.ok ? result.value : result.reply;
   });
 
-  app.get<Params & { Querystring: { path?: unknown } }>(
+  app.get<Params & { Querystring: { path?: unknown; project?: unknown } }>(
     '/api/changes/workspaces/:id/diff',
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
+      const svc = pick(reply, request.query);
+      if (!svc) return reply;
       const id = workspaceId(request.params.id, reply);
       if (!id) return reply;
       const file = request.query.path;
@@ -114,26 +147,30 @@ export function registerChangesRoutes(
       ) {
         return sendApiError(reply, 400, 'invalid_query', '`path` must be a file path');
       }
-      const result = await guarded(reply, () => changes.diff(id, file));
+      const result = await guarded(reply, () => svc.diff(id, file));
       return result.ok ? result.value : result.reply;
     },
   );
 
   app.post<Params>('/api/changes/workspaces/:id/suggest', async (request, reply) => {
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const id = workspaceId(request.params.id, reply);
     if (!id) return reply;
     const input = body(suggestSchema, request.body, reply);
     if (!input) return reply;
-    const result = await guarded(reply, () => changes.suggest(id, input));
+    const result = await guarded(reply, () => svc.suggest(id, input));
     return result.ok ? result.value : result.reply;
   });
 
   app.post<Params>('/api/changes/workspaces/:id/ship', async (request, reply) => {
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const id = workspaceId(request.params.id, reply);
     if (!id) return reply;
     const input = body(shipSchema, request.body, reply);
     if (!input) return reply;
-    const result = await guarded(reply, () => changes.ship(id, input));
+    const result = await guarded(reply, () => svc.ship(id, input));
     if (!result.ok) return result.reply;
     audit.record({
       actor: 'api',
@@ -148,23 +185,27 @@ export function registerChangesRoutes(
   });
 
   app.post<Params>('/api/changes/workspaces/:id/merge', async (request, reply) => {
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const id = workspaceId(request.params.id, reply);
     if (!id) return reply;
     const input = body(mergeSchema, request.body, reply);
     if (!input) return reply;
-    const result = await guarded(reply, () => changes.merge(id, input));
+    const result = await guarded(reply, () => svc.merge(id, input));
     if (!result.ok) return result.reply;
     audit.record({ actor: 'api', action: 'changes.merge', target: id });
     return result.value;
   });
 
-  app.delete<Params & { Querystring: { deleteBranch?: string } }>(
+  app.delete<Params & { Querystring: { deleteBranch?: string; project?: unknown } }>(
     '/api/changes/workspaces/:id',
     async (request, reply) => {
+      const svc = pick(reply, request.query);
+      if (!svc) return reply;
       const id = workspaceId(request.params.id, reply);
       if (!id) return reply;
       const input = removeSchema.parse({ deleteBranch: request.query.deleteBranch === 'true' });
-      const result = await guarded(reply, () => changes.remove(id, input));
+      const result = await guarded(reply, () => svc.remove(id, input));
       if (!result.ok) return result.reply;
       audit.record({ actor: 'api', action: 'changes.remove', target: id, details: input });
       return reply.code(204).send();

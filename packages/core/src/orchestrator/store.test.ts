@@ -58,6 +58,32 @@ describe('OrchestratorStore', () => {
     expect(loaded[0]).toEqual(run('b', '2026-01-02T00:00:00.000Z'));
   });
 
+  it('round-trips workspaceMode, projectId, planner, access and task rationale', async () => {
+    const store = new OrchestratorStore(home, '/projects/direct-app');
+    const directRun: OrchestratorRun = {
+      ...run('d1', '2026-01-03T00:00:00.000Z'),
+      planner: 'claude',
+      access: 'full',
+      workspaceMode: 'direct',
+      projectId: '0123456789abcdef',
+      tasks: [
+        {
+          id: 't1',
+          title: 'Build hero',
+          agent: 'agy',
+          rationale: 'Best fit for visual layout',
+          prompt: 'Build index.html',
+          dependsOn: [],
+          status: 'done',
+          changedFiles: ['index.html'],
+        },
+      ],
+    };
+    await store.save([directRun]);
+    const loaded = new OrchestratorStore(home, '/projects/direct-app').load();
+    expect(loaded).toEqual([directRun]);
+  });
+
   it('keeps only the newest runs', async () => {
     const store = new OrchestratorStore(home, '/p');
     const runs = Array.from({ length: ORCHESTRATOR_RUNS_KEPT + 5 }, (_, i) =>

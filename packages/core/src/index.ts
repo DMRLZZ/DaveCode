@@ -85,6 +85,7 @@ export {
   type GlobalPaths,
   globalPaths,
   type ProjectPaths,
+  projectKeyDir,
   projectPaths,
 } from './paths';
 export {

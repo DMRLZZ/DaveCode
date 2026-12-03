@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { AGENT_IDS, type AgentId } from './agents';
@@ -9,9 +10,12 @@ export type PaneKind = 'shell' | AgentId;
 
 /** Same rule as core's `WORKSPACE_ID_PATTERN`: isolated workspace ids, never a path. */
 const WORKSPACE_ID = /^[a-z0-9]{4,24}$/;
+const PROJECT_ID = /^[a-f0-9]{16}$/;
 
 export const openSchema = z.object({
   kind: z.enum(PANE_KINDS as [string, ...string[]]).transform((kind) => kind as PaneKind),
+  /** Approved open project id (resolved in main process; never a raw path). */
+  projectId: z.string().regex(PROJECT_ID).optional(),
   /** Isolated workspace to open the pane in (created through `/api/changes`). */
   workspace: z.string().regex(WORKSPACE_ID).optional(),
   cols: z.number().int().min(2).max(500),
@@ -43,12 +47,24 @@ export function paneEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return clean;
 }
 
+const projectKey = (projectPath: string) =>
+  createHash('sha256').update(projectPath).digest('hex').slice(0, 16);
+
 /**
- * The worktree of isolated workspace `id` for `project`. Mirrors core's `paneWorkspacePath`
- * (the main bundle does not carry core); a test keeps the two in step.
+ * The worktree of isolated workspace `id` for `project`. Mirrors core's `paneWorkspacePath` and
+ * `projectKeyDir` (the main bundle does not carry core); a test keeps the two in step.
  */
-export function paneWorkspaceDir(home: string, project: string, id: string): string | undefined {
+export function paneWorkspaceDir(
+  home: string,
+  project: string,
+  id: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   if (!WORKSPACE_ID.test(id)) return undefined;
-  const key = createHash('sha256').update(resolve(project)).digest('hex').slice(0, 16);
-  return join(home, 'panes', key, id);
+  const parent = join(home, 'panes');
+  const resolved = resolve(project);
+  if (platform !== 'win32') return join(parent, projectKey(resolved), id);
+  const current = join(parent, projectKey(resolved.toLowerCase()));
+  const legacy = join(parent, projectKey(resolved));
+  return join(!existsSync(current) && existsSync(legacy) ? legacy : current, id);
 }

@@ -40,14 +40,15 @@ function isTyping(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
-/** True when a modal (<dialog open>) is showing; page shortcuts are suspended then. */
+/** True when a modal (<dialog open> or role="dialog" aria-modal="true") is showing. */
 function modalOpen(): boolean {
-  return document.querySelector('dialog[open]') !== null;
+  return document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null;
 }
 
 /** Install global keyboard shortcuts (call once, in the app shell). */
-export function useGlobalShortcuts(): void {
+export function useGlobalShortcuts(enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     let pendingG = 0;
 
     const onKey = (e: KeyboardEvent) => {
@@ -102,5 +103,5 @@ export function useGlobalShortcuts(): void {
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [enabled]);
 }

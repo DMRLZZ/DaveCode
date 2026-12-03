@@ -1,7 +1,7 @@
 import '@xterm/xterm/css/xterm.css';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { Columns2, GitBranch, Maximize2, Minimize2, Minus, Rows2, X } from 'lucide-react';
+import { Columns2, Folder, GitBranch, Maximize2, Minimize2, Minus, Rows2, X } from 'lucide-react';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ActivityTracker, scanSignals } from '../../lib/attention';
+import { ActivityTracker, SignalScanner } from '../../lib/attention';
 import { lineCounts, shortBranch } from '../../lib/changes';
 import { cn } from '../../lib/cn';
 import type { PaneKind, TerminalBridge } from '../../lib/desktop';
@@ -24,6 +24,8 @@ export interface PaneSession {
   key: number;
   kind: PaneKind;
   name: string;
+  /** Open folder id this pane runs in (multi-folder workspace). */
+  projectId?: string;
   /** Isolated workspace (own worktree and branch) the pane runs in. */
   workspace?: string;
 }
@@ -105,7 +107,7 @@ export function EditableName({
       onKeyDown={onKeyDown}
       onMouseDown={(event) => event.stopPropagation()}
       className={cn(
-        'h-5 min-w-0 flex-1 rounded-sm border border-zinc-600 bg-black px-1 text-zinc-100 outline-none',
+        'h-5 min-w-0 flex-1 rounded-sm border border-[var(--ws-border-strong)] bg-[var(--ws-frame)] px-1 text-zinc-100 outline-none',
         className,
       )}
     />
@@ -129,7 +131,7 @@ function HeaderButton({
       onClick={onClick}
       // Keeps the click from first moving focus (and the terminal cursor) to this pane.
       onMouseDown={(event) => event.stopPropagation()}
-      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+      className="rounded p-1 text-zinc-500 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
     >
       {children}
     </button>
@@ -142,6 +144,7 @@ export function Pane({
   visible,
   focused,
   zoomed,
+  folderName,
   workspace,
   onFocus,
   onClose,
@@ -160,6 +163,8 @@ export function Pane({
   visible: boolean;
   focused: boolean;
   zoomed: boolean;
+  /** Folder badge shown when working across multiple folders simultaneously. */
+  folderName?: string | undefined;
   /** Live state of the pane's isolated workspace, once known. */
   workspace: ChangesWorkspace | undefined;
   onFocus: () => void;
@@ -176,11 +181,20 @@ export function Pane({
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | undefined>(undefined);
   const refit = useRef<() => void>(() => {});
+  const activityRef = useRef<ActivityTracker | undefined>(undefined);
   const [live, setLive] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number }>();
   const meta = kindMeta(session.kind);
   const colors = useTerminalColors();
   const initialColors = useRef(colors);
+
+  // Auto-reset the close confirmation pill after 3.5s if not confirmed.
+  useEffect(() => {
+    if (!confirmClose) return;
+    const timer = window.setTimeout(() => setConfirmClose(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmClose]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: one terminal per pane for its lifetime
   useEffect(() => {
@@ -191,7 +205,7 @@ export function Pane({
       cursorBlink: true,
       fontFamily: "'Geist Mono Variable', Consolas, 'Courier New', monospace",
       fontSize: 13,
-      lineHeight: 1.2,
+      lineHeight: 1.25,
       scrollback: 10_000,
       theme: initialColors.current,
     });
@@ -220,18 +234,23 @@ export function Pane({
       setLive(value);
       onLive(session.key, value);
     };
-    // A long stretch of output that stops, or a bell, means the pane wants the person.
+
     const activity = new ActivityTracker();
+    activityRef.current = activity;
+    const scanner = new SignalScanner();
+
     const received = (data: string) => {
       term.write(data);
-      activity.output(Date.now());
-      for (const signal of scanSignals(data)) {
+      const now = Date.now();
+      activity.output(data, now);
+      for (const signal of scanner.scan(data)) {
         onAttention(session.key, { kind: 'signal', message: signal.message });
       }
     };
     const settleTimer = window.setInterval(() => {
       if (activity.settled(Date.now())) onAttention(session.key, { kind: 'settled' });
     }, SETTLE_CHECK_MS);
+
     // Output can arrive before `open` resolves, so nothing is matched to this pane yet.
     const early: [string, string][] = [];
     const offData = bridge.onData((from, data) => {
@@ -246,6 +265,7 @@ export function Pane({
       term.write(`\r\n\x1b[90m[process exited with code ${code}]\x1b[0m\r\n`);
     });
     const typed = term.onData((data) => {
+      if (data.includes('\r') || data.includes('\n')) activity.submit(Date.now());
       if (id !== undefined) void bridge.write({ id, data });
     });
 
@@ -253,13 +273,14 @@ export function Pane({
     refit.current = () => {
       if (element.clientWidth === 0 || element.clientHeight === 0) return;
       fit.fit();
-      // When a pane narrows (a split, a panel opening), the first fit can measure the old,
-      // wider screen and overflow the pane; fitting again once it has rendered settles it.
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (disposed || element.clientWidth === 0 || element.clientHeight === 0) return;
         fit.fit();
-        if (id !== undefined) void bridge.resize({ id, cols: term.cols, rows: term.rows });
+        if (id !== undefined) {
+          activity.resize(Date.now());
+          void bridge.resize({ id, cols: term.cols, rows: term.rows });
+        }
       });
     };
     const observer = new ResizeObserver(() => refit.current());
@@ -271,6 +292,7 @@ export function Pane({
         kind: session.kind,
         cols: term.cols,
         rows: term.rows,
+        ...(session.projectId ? { projectId: session.projectId } : {}),
         ...(session.workspace ? { workspace: session.workspace } : {}),
       })
       .then((opened) => {
@@ -283,7 +305,10 @@ export function Pane({
         for (const [from, data] of early) if (from === opened) received(data);
         early.length = 0;
         alive(true);
-        onWriter(session.key, (data) => void bridge.write({ id: opened, data }));
+        onWriter(session.key, (data) => {
+          if (data.includes('\r') || data.includes('\n')) activity.submit(Date.now());
+          void bridge.write({ id: opened, data });
+        });
         term.focus();
       })
       .catch(() => {
@@ -320,7 +345,6 @@ export function Pane({
   };
   const paste = async () => {
     const text = (await bridge.readClipboard?.()) ?? '';
-    // `paste` keeps bracketed paste, so a shell or an agent sees one paste, not typed keys.
     if (text) terminal.current?.paste(text);
     terminal.current?.focus();
   };
@@ -340,6 +364,16 @@ export function Pane({
     if (visible && focused) terminal.current?.focus();
   }, [visible, focused]);
 
+  const requestClose = () => {
+    // Protect live agent sessions from accidental single-click close misclicks.
+    if (live && session.kind !== 'shell' && !confirmClose) {
+      setConfirmClose(true);
+      return;
+    }
+    setConfirmClose(false);
+    onClose();
+  };
+
   return (
     <section
       data-pane-live={live}
@@ -347,24 +381,30 @@ export function Pane({
       aria-label={session.name}
       onMouseDown={onFocus}
       className={cn(
-        'flex h-full min-h-0 min-w-0 flex-col border bg-black',
-        focused ? 'border-zinc-500' : 'border-zinc-800',
+        'flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-[var(--ws-surface)] transition-colors',
+        focused ? 'border-[var(--ws-border-strong)]' : 'border-[var(--ws-border)]',
       )}
     >
-      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 font-mono text-[11px] text-zinc-400">
+      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-[var(--ws-border)] bg-[var(--ws-surface)] px-2.5 font-sans text-[12px] text-zinc-400">
         <span
           aria-hidden
-          className="size-1.5 shrink-0 rounded-full"
-          style={{ background: meta.accent }}
+          className="size-2 shrink-0 rounded-full"
+          style={{ background: live ? meta.accent : '#52525b' }}
         />
         <EditableName
           name={session.name}
           label={`Name of the ${meta.label} pane`}
           onRename={onRename}
-          className="max-w-[45%] text-zinc-300"
+          className="max-w-[40%] font-medium text-zinc-200"
         />
-        {session.name !== meta.label && (
-          <span className="shrink-0 text-zinc-600">{meta.label}</span>
+        {folderName && (
+          <span
+            title={`Folder: ${folderName}`}
+            className="flex min-w-0 max-w-[30%] shrink items-center gap-1 rounded bg-[var(--ws-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
+          >
+            <Folder aria-hidden className="size-2.5 shrink-0 text-zinc-500" />
+            <span className="truncate">{folderName}</span>
+          </span>
         )}
         {session.workspace && (
           <button
@@ -375,18 +415,18 @@ export function Pane({
                 ? `Isolated on ${workspace.branch}: review its changes`
                 : 'Isolated workspace'
             }
-            className="flex min-w-0 items-center gap-1 rounded px-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+            className="flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
           >
             <GitBranch aria-hidden className="size-3 shrink-0" />
             <span className="truncate">
               {workspace ? shortBranch(workspace.branch) : 'isolated'}
             </span>
             {workspace && workspace.files.length > 0 && (
-              <span className="shrink-0 tabular-nums text-zinc-400">{lineCounts(workspace)}</span>
+              <span className="shrink-0 tabular-nums text-zinc-300">{lineCounts(workspace)}</span>
             )}
           </button>
         )}
-        {!live && <span className="shrink-0 text-zinc-600">stopped</span>}
+        {!live && <span className="shrink-0 font-mono text-[10px] text-zinc-500">exited</span>}
         {/* The empty part of the bar zooms on double-click, like a window's title bar. */}
         <button
           type="button"
@@ -399,10 +439,10 @@ export function Pane({
           {!zoomed && (
             <>
               <HeaderButton label="Split right (Ctrl+Shift+D)" onClick={() => onSplit('right')}>
-                <Columns2 aria-hidden className="size-3" />
+                <Columns2 aria-hidden className="size-3.5" />
               </HeaderButton>
               <HeaderButton label="Split down (Ctrl+Shift+E)" onClick={() => onSplit('down')}>
-                <Rows2 aria-hidden className="size-3" />
+                <Rows2 aria-hidden className="size-3.5" />
               </HeaderButton>
             </>
           )}
@@ -410,21 +450,34 @@ export function Pane({
             label="Minimize: keeps running in the sidebar (Ctrl+Shift+M)"
             onClick={onMinimize}
           >
-            <Minus aria-hidden className="size-3" />
+            <Minus aria-hidden className="size-3.5" />
           </HeaderButton>
           <HeaderButton
             label={zoomed ? 'Restore size (Ctrl+Shift+Enter)' : 'Maximize (Ctrl+Shift+Enter)'}
             onClick={onZoom}
           >
             {zoomed ? (
-              <Minimize2 aria-hidden className="size-3" />
+              <Minimize2 aria-hidden className="size-3.5" />
             ) : (
-              <Maximize2 aria-hidden className="size-3" />
+              <Maximize2 aria-hidden className="size-3.5" />
             )}
           </HeaderButton>
-          <HeaderButton label={`Close ${session.name} (Ctrl+Shift+W)`} onClick={onClose}>
-            <X aria-hidden className="size-3" />
-          </HeaderButton>
+          {confirmClose ? (
+            <button
+              type="button"
+              ref={(el) => el?.focus()}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={requestClose}
+              onBlur={() => setConfirmClose(false)}
+              className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-medium text-red-400 hover:bg-red-500/30"
+            >
+              Close?
+            </button>
+          ) : (
+            <HeaderButton label={`Close ${session.name} (Ctrl+Shift+W)`} onClick={requestClose}>
+              <X aria-hidden className="size-3.5" />
+            </HeaderButton>
+          )}
         </span>
       </header>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the terminal inside takes the keyboard */}
@@ -433,7 +486,7 @@ export function Pane({
         style={{ background: colors.background }}
         onContextMenu={onContextMenu}
       >
-        <div ref={host} className="h-full overflow-hidden p-1.5" />
+        <div ref={host} className="h-full overflow-hidden p-2" />
         {menu && (
           <TerminalMenu
             at={menu}
@@ -496,7 +549,7 @@ function TerminalMenu({
         run();
         onClose();
       }}
-      className="flex h-7 w-full items-center px-3 text-left hover:bg-zinc-800 disabled:text-zinc-600 disabled:hover:bg-transparent"
+      className="flex h-7 w-full items-center rounded px-2.5 text-left text-[12px] hover:bg-[var(--ws-elevated)] disabled:text-zinc-600 disabled:hover:bg-transparent"
     >
       {label}
     </button>
@@ -506,7 +559,7 @@ function TerminalMenu({
       ref={box}
       role="menu"
       aria-label="Terminal"
-      className="absolute z-20 w-40 rounded-md border border-zinc-700 bg-zinc-900 py-1 font-mono text-[11px] text-zinc-200 shadow-lg"
+      className="absolute z-20 w-40 rounded-lg border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] p-1 font-sans text-zinc-200 shadow-xl"
       style={{ left: at.x, top: at.y }}
     >
       {item('Copy', onCopy, !canCopy)}

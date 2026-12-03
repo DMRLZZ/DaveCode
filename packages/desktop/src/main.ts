@@ -1,9 +1,8 @@
 import { type ChildProcess, fork, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
@@ -26,6 +25,7 @@ import {
   readPreferences,
   writePreferences,
 } from './preferences';
+import { PROJECT_ID_PATTERN, ProjectsStore } from './projects';
 import { SHELL_IDS } from './shells';
 import { verifyWindow } from './smoke';
 import {
@@ -38,22 +38,28 @@ import {
   withRetry,
 } from './startup';
 import { Terminals } from './terminals';
-import { readWorkspaceState, workspaceStateFile, writeWorkspaceState } from './workspace-state';
+import {
+  globalWorkspaceFile,
+  readWorkspaceState,
+  workspaceStateFile,
+  writeWorkspaceState,
+} from './workspace-state';
 
 let window: BrowserWindow | undefined;
 let backend: ChildProcess | undefined;
 let gateway: string | undefined;
-let project: string | undefined;
-let switching = false;
-let quitting = false;
+let projectsStore: ProjectsStore | undefined;
+let closeConfirmed = false;
+let shuttingDown = false;
+let confirmingClose = false;
 const token = randomBytes(32).toString('hex');
 const bundle = app.isPackaged ? process.resourcesPath : join(__dirname, '..', '.stage');
 const runtimeDir = join(bundle, 'runtime');
 const nodeBinary = join(bundle, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
 const home = process.env.DAVECODE_HOME ?? join(homedir(), '.davecode');
-const welcome = pathToFileURL(join(__dirname, 'welcome.html')).href;
 const smokeOutput = process.env.DAVECODE_DESKTOP_SMOKE_DIR;
 let preferences: Preferences | undefined;
+
 /** Read once, then kept in step with every save. An acceptance run always uses the defaults. */
 function currentPreferences(): Preferences {
   preferences ??= smokeOutput
@@ -61,15 +67,30 @@ function currentPreferences(): Preferences {
     : readPreferences(preferencesFile(app.getPath('userData')));
   return preferences;
 }
+
+function isExistingDir(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function sendToWindow(channel: string, ...args: unknown[]): void {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send(channel, ...args);
+  }
+}
+
 const terminals = new Terminals(
   runtimeDir,
   {
-    data: (id, data) => window?.webContents.send('terminal:data', id, data),
-    exit: (id, code) => window?.webContents.send('terminal:exit', id, code),
+    data: (id, data) => sendToWindow('terminal:data', id, data),
+    exit: (id, code) => sendToWindow('terminal:exit', id, code),
   },
   () => {
-    const { shell, yolo } = currentPreferences();
-    return { shell, yolo };
+    const { shell: userShell, yolo } = currentPreferences();
+    return { shell: userShell, yolo };
   },
 );
 
@@ -87,20 +108,11 @@ const notificationSchema = z.object({
     ])
     .optional(),
 });
+
+const projectIdSchema = z.string().regex(PROJECT_ID_PATTERN);
+
 /** Shown notifications, kept so a click still reaches its handler after garbage collection. */
 const shownNotifications = new Set<Notification>();
-const lastProjectFile = () => join(app.getPath('userData'), 'last-project.json');
-
-/** The folder to reopen on launch, if it still exists. */
-function lastProject(): string | undefined {
-  try {
-    const saved: unknown = JSON.parse(readFileSync(lastProjectFile(), 'utf8'));
-    return typeof saved === 'string' && existsSync(saved) ? saved : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 const startupLogFile = () => join(app.getPath('userData'), 'logs', 'startup.log');
 
 function logStartup(line: string): void {
@@ -125,32 +137,40 @@ if (process.env.DAVECODE_DESKTOP_SMOKE_DIR) {
   app.setPath('userData', profile);
 }
 
-/** A convenience for the next launch; failing to save it must not stop this one. */
-function rememberProject(folder: string): void {
-  try {
-    writeFileSync(lastProjectFile(), JSON.stringify(folder));
-  } catch {
-    /* The welcome screen still opens next time. */
+function getProjects(): ProjectsStore {
+  projectsStore ??= new ProjectsStore(app.getPath('userData'));
+  return projectsStore;
+}
+
+function syncBackendProjects(): void {
+  const store = getProjects();
+  const paths = store.paths();
+  const active = store.activePath() ?? paths[0];
+  if (backend?.connected) {
+    backend.send({
+      type: 'projects',
+      projects: paths,
+      ...(active ? { active } : {}),
+    });
   }
 }
 
 async function stopBackend(): Promise<void> {
   terminals.closeAll();
   gateway = undefined;
-  project = undefined;
   const child = backend;
   backend = undefined;
   if (!child || child.exitCode !== null) return;
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolveStop) => {
     const timeout = setTimeout(() => {
       if (child.pid && process.platform === 'win32') {
         spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
       } else child.kill('SIGKILL');
-      resolve();
+      resolveStop();
     }, 15_000);
     child.once('exit', () => {
       clearTimeout(timeout);
-      resolve();
+      resolveStop();
     });
     if (child.connected) child.send({ type: 'stop' });
     else child.kill();
@@ -158,11 +178,14 @@ async function stopBackend(): Promise<void> {
 }
 
 /** Forks the local service and waits for its address. */
-function startBackend(folder: string): Promise<{ child: ChildProcess; url: string }> {
+function startBackend(
+  primaryFolder: string,
+  allFolders: string[],
+): Promise<{ child: ChildProcess; url: string }> {
   const child = fork(join(runtimeDir, 'backend.mjs'), [], {
     execPath: nodeBinary,
     execArgv: [],
-    cwd: folder,
+    cwd: primaryFolder,
     env: {
       ...process.env,
       DAVECODE_HOME: home,
@@ -172,7 +195,7 @@ function startBackend(folder: string): Promise<{ child: ChildProcess; url: strin
     windowsHide: true,
   });
   backend = child;
-  return new Promise((resolve, reject) => {
+  return new Promise((resolveStart, reject) => {
     const fail = (failure: StartupError) => {
       clearTimeout(timeout);
       reject(failure);
@@ -186,7 +209,7 @@ function startBackend(folder: string): Promise<{ child: ChildProcess; url: strin
       const ready = readySchema.safeParse(message);
       if (ready.success) {
         clearTimeout(timeout);
-        resolve({ child, url: ready.data.url });
+        resolveStart({ child, url: ready.data.url });
         return;
       }
       const reported = backendErrorSchema.safeParse(message);
@@ -194,7 +217,8 @@ function startBackend(folder: string): Promise<{ child: ChildProcess; url: strin
     });
     child.send({
       type: 'start',
-      project: folder,
+      project: primaryFolder,
+      projects: allFolders,
       home,
       token,
       cli: join(runtimeDir, 'cli', 'bin', 'davecode.js'),
@@ -203,18 +227,21 @@ function startBackend(folder: string): Promise<{ child: ChildProcess; url: strin
   });
 }
 
-/** One attempt at opening a project. Undefined when the app is closing. */
-async function startWorkspace(folder: string): Promise<ChildProcess | undefined> {
+/** Starts the persistent backend and loads the workspace directly — never showing welcome.html. */
+async function startWorkspace(): Promise<ChildProcess | undefined> {
   await stopBackend();
+  const store = getProjects();
+  const folders = store.paths();
+  const primary = store.activePath() ?? folders[0] ?? homedir();
   checkpoint('starting-backend');
-  const { child, url } = await startBackend(folder);
-  if (quitting || !window) return undefined;
+  const { child, url } = await startBackend(primary, folders);
+  if (shuttingDown || !window || window.isDestroyed()) return undefined;
   gateway = new URL(url).origin;
-  project = folder;
-  if (!smokeOutput) rememberProject(folder);
   checkpoint('backend-ready');
   try {
     await window.loadURL(`${url}/#/terminal`);
+    // Clear history so mouse back / keyboard back can never leave the workspace.
+    window.webContents.navigationHistory.clear();
   } catch (error) {
     throw new StartupError('page', safeErrorCode(error));
   }
@@ -222,65 +249,19 @@ async function startWorkspace(folder: string): Promise<ChildProcess | undefined>
   return child;
 }
 
-async function openProject(folder: string): Promise<void> {
-  if (switching || !window) return;
-  switching = true;
-  try {
-    if (!existsSync(join(folder, '.davecode', 'STATE.md'))) {
-      const result = await dialog.showMessageBox(window, {
-        type: 'question',
-        buttons: ['Set up project', 'Cancel'],
-        defaultId: 0,
-        cancelId: 1,
-        title: 'Open project',
-        message: 'Set up DaveCode in this folder?',
-        detail: 'DaveCode will create a .davecode folder for this project’s plans and progress.',
-      });
-      if (result.response !== 0) {
-        return;
-      }
-    }
-    const child = await withRetry(
-      () => startWorkspace(folder),
-      (failure) => logStartup(`retrying after ${failure.message}`),
-    );
-    if (!child) return;
-    child.once('exit', () => {
-      if (backend !== child || quitting) return;
-      backend = undefined;
-      gateway = undefined;
-      void window?.loadURL(welcome);
-      dialog.showErrorBox(
-        'Workspace stopped',
-        'The local service stopped. Open your project again to restart it.',
-      );
-    });
-  } catch (error) {
-    const failure = asStartupError(error, 'backend');
-    logStartup(`failed: ${failure.message}`);
-    checkpoint('project-start-failed');
-    await stopBackend();
-    if (quitting || !window) return;
-    if (smokeOutput) {
-      console.error(`Desktop startup failed: ${failure.message}`);
-      app.exit(1);
-      return;
-    }
-    await window.loadURL(welcome);
-    dialog.showErrorBox('Could not open project', startupMessage(failure, startupLogFile()));
-  } finally {
-    switching = false;
-  }
-}
-
-async function chooseProject(): Promise<void> {
-  if (!window || switching) return;
+/** Adds another folder to the workspace without restarting the backend or killing open terminals. */
+async function addProjectDialog() {
+  if (!window) return undefined;
   const selection = await dialog.showOpenDialog(window, {
-    title: 'Open a project',
+    title: 'Add folder to workspace',
     properties: ['openDirectory', 'createDirectory'],
   });
   const folder = selection.filePaths[0];
-  if (!selection.canceled && folder) await openProject(folder);
+  if (selection.canceled || !folder || !isExistingDir(folder)) return undefined;
+  const { entry, snapshot } = getProjects().add(folder);
+  syncBackendProjects();
+  sendToWindow('projects:changed', snapshot);
+  return { added: entry, ...snapshot };
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -292,14 +273,23 @@ else {
   void app.whenReady().then(async () => {
     checkpoint('app-ready');
     app.setAppUserModelId('app.davecode.desktop');
+
+    const requested = process.argv
+      .find((value) => value.startsWith('--project='))
+      ?.slice('--project='.length);
+    if (requested) {
+      const full = resolve(requested);
+      if (isExistingDir(full)) getProjects().add(full);
+    }
+
     window = new BrowserWindow({
-      width: 1280,
-      height: 840,
+      width: 1320,
+      height: 860,
       minWidth: 940,
       minHeight: 660,
       title: 'DaveCode',
       icon: join(__dirname, 'icon.png'),
-      backgroundColor: '#000000',
+      backgroundColor: '#09090b',
       show: false,
       webPreferences: {
         preload: join(__dirname, 'preload.cjs'),
@@ -308,10 +298,84 @@ else {
         nodeIntegration: false,
       },
     });
+
+    // Block mouse Back / Forward buttons, trackpad swipes, and browser-back shortcuts from leaving the workspace.
+    window.on('app-command', (event, command) => {
+      if (command === 'browser-backward' || command === 'browser-forward') {
+        event.preventDefault();
+      }
+    });
+    window.on('swipe', (event) => {
+      event.preventDefault();
+    });
+    window.webContents.on('before-input-event', (event, input) => {
+      const isBackForwardKey = input.key === 'BrowserBack' || input.key === 'BrowserForward';
+      const isWinLinuxNav =
+        process.platform !== 'darwin' &&
+        input.alt &&
+        !input.control &&
+        !input.meta &&
+        (input.key === 'ArrowLeft' || input.key === 'ArrowRight');
+      const isMacNav =
+        process.platform === 'darwin' &&
+        input.meta &&
+        !input.control &&
+        !input.alt &&
+        (input.key === '[' ||
+          input.key === ']' ||
+          input.key === 'ArrowLeft' ||
+          input.key === 'ArrowRight');
+      if (isBackForwardKey || isWinLinuxNav || isMacNav) {
+        event.preventDefault();
+      }
+    });
+    window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) terminals.closeAll();
+    });
+    window.webContents.on('render-process-gone', () => {
+      terminals.closeAll();
+    });
+
+    const promptActiveClose = () => {
+      if (confirmingClose || !window || window.isDestroyed()) return;
+      confirmingClose = true;
+      const count = terminals.size;
+      void dialog
+        .showMessageBox(window, {
+          type: 'warning',
+          buttons: ['Close DaveCode', 'Keep working'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          title: 'Close DaveCode?',
+          message: 'Active sessions are still running.',
+          detail: `${count} terminal ${count === 1 ? 'session is' : 'sessions are'} running. Closing DaveCode will stop all running processes.`,
+        })
+        .then(({ response }) => {
+          confirmingClose = false;
+          if (response === 0) {
+            closeConfirmed = true;
+            shuttingDown = true;
+            void stopBackend().finally(() => app.exit(0));
+          }
+        })
+        .catch(() => {
+          confirmingClose = false;
+        });
+    };
+
+    // Confirm before closing the window when terminal sessions are actively running.
+    window.on('close', (event) => {
+      if (closeConfirmed || shuttingDown || smokeOutput || terminals.size === 0) return;
+      event.preventDefault();
+      promptActiveClose();
+    });
+
     window.on('closed', () => {
       window = undefined;
       app.quit();
     });
+
     const session = window.webContents.session;
     window.webContents.on('did-finish-load', () => {
       if (smokeOutput && window) {
@@ -341,7 +405,7 @@ else {
       callback({ responseHeaders: headers });
     });
     window.webContents.on('will-navigate', (event, url) => {
-      if (sameOrigin(url, gateway) || url === welcome) return;
+      if (sameOrigin(url, gateway)) return;
       event.preventDefault();
       if (externalUrl(url)) void shell.openExternal(url);
     });
@@ -352,6 +416,7 @@ else {
       if (externalUrl(url)) void shell.openExternal(url);
       return { action: 'deny' };
     });
+
     const fromMainFrame = (event: IpcMainInvokeEvent) => {
       const current = window;
       return (
@@ -362,19 +427,60 @@ else {
     };
     const fromGateway = (event: IpcMainInvokeEvent) =>
       fromMainFrame(event) && sameOrigin(event.senderFrame?.url ?? '', gateway);
-    ipcMain.handle('desktop:choose-project', async (event) => {
-      const url = event.senderFrame?.url;
-      if (!fromMainFrame(event) || !url || (url !== welcome && !sameOrigin(url, gateway))) return;
-      await chooseProject();
+
+    ipcMain.handle('projects:list', (event) =>
+      fromGateway(event) ? getProjects().snapshot() : { projects: [] },
+    );
+    ipcMain.handle('projects:add', async (event) => {
+      if (!fromGateway(event)) return undefined;
+      return addProjectDialog();
     });
+    ipcMain.handle('projects:remove', (event, id: unknown) => {
+      if (!fromGateway(event)) return undefined;
+      const parsed = projectIdSchema.safeParse(id);
+      if (!parsed.success) return undefined;
+      terminals.closeByProject(parsed.data);
+      const snapshot = getProjects().remove(parsed.data);
+      syncBackendProjects();
+      sendToWindow('projects:changed', snapshot);
+      return snapshot;
+    });
+    ipcMain.handle('projects:select', (event, id: unknown) => {
+      if (!fromGateway(event)) return undefined;
+      const parsed = projectIdSchema.safeParse(id);
+      if (!parsed.success) return undefined;
+      const snapshot = getProjects().select(parsed.data);
+      syncBackendProjects();
+      sendToWindow('projects:changed', snapshot);
+      return snapshot;
+    });
+
     ipcMain.handle('terminal:open', (event, request: unknown) => {
-      if (!fromGateway(event) || !project) throw new Error('no_project');
-      const { kind, cols, rows, workspace } = openSchema.parse(request);
+      if (!fromGateway(event)) throw new Error('no_project');
+      const { kind, cols, rows, projectId, workspace } = openSchema.parse(request);
+      const store = getProjects();
+      let folder: string;
+      let ownerProjectId: string | undefined;
+      if (projectId !== undefined) {
+        const resolved = store.pathFor(projectId);
+        if (!resolved) throw new Error('unknown_project');
+        folder = resolved;
+        ownerProjectId = projectId;
+      } else {
+        const active = store.activePath();
+        if (active) {
+          folder = active;
+          ownerProjectId = store.snapshot().activeId;
+        } else {
+          folder = homedir();
+          ownerProjectId = undefined;
+        }
+      }
       // An isolated pane runs in its own worktree, which the gateway created under the home.
-      const cwd = workspace ? paneWorkspaceDir(home, project, workspace) : project;
+      const cwd = workspace ? paneWorkspaceDir(home, folder, workspace) : folder;
       if (!cwd || !existsSync(cwd)) throw new Error('no_workspace');
       try {
-        return terminals.open(kind, cwd, cols, rows);
+        return terminals.open(kind, cwd, cols, rows, ownerProjectId);
       } catch (error) {
         console.error('Terminal failed to start:', error instanceof Error ? error.message : error);
         throw new Error('terminal_failed');
@@ -441,32 +547,32 @@ else {
       if (!window?.isFocused()) window?.flashFrame(true);
       return true;
     });
-    // The page's own storage does not survive a launch (its port changes), so the sessions and
-    // the pane layout of each project are kept here, validated on the way in and out.
+
+    // Unified workspace state across open folders, migrating legacy per-project files on first read.
     ipcMain.handle('workspace:load', (event) => {
-      if (!fromGateway(event) || !project) return undefined;
-      return readWorkspaceState(workspaceStateFile(app.getPath('userData'), project));
+      if (!fromGateway(event)) return undefined;
+      const userData = app.getPath('userData');
+      const unified = readWorkspaceState(globalWorkspaceFile(userData));
+      if (unified) return unified;
+      const activeFolder = getProjects().activePath();
+      if (!activeFolder) return undefined;
+      return readWorkspaceState(workspaceStateFile(userData, activeFolder));
     });
     ipcMain.handle('workspace:save', (event, state: unknown) => {
       // An acceptance run must leave nothing behind in its profile.
-      if (!fromGateway(event) || !project || smokeOutput) return false;
-      return writeWorkspaceState(workspaceStateFile(app.getPath('userData'), project), state);
+      if (!fromGateway(event) || smokeOutput) return false;
+      return writeWorkspaceState(globalWorkspaceFile(app.getPath('userData')), state);
     });
-    // A reload or a project switch replaces the page that owned the panes.
-    window.webContents.on('did-navigate', () => terminals.closeAll());
+
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
         {
           label: 'File',
           submenu: [
             {
-              label: 'Open project…',
+              label: 'Add folder…',
               accelerator: 'CmdOrCtrl+O',
-              click: () => void chooseProject(),
-            },
-            {
-              label: 'Close project',
-              click: () => void stopBackend().then(() => window?.loadURL(welcome)),
+              click: () => void addProjectDialog(),
             },
             { type: 'separator' },
             { role: 'quit' },
@@ -495,14 +601,42 @@ else {
       ]),
     );
     window.on('focus', () => window?.flashFrame(false));
-    window.once('ready-to-show', () => window?.show());
-    await window.loadURL(welcome);
-    checkpoint('welcome-loaded');
-    const requested = process.argv
-      .find((value) => value.startsWith('--project='))
-      ?.slice('--project='.length);
-    const initial = requested ? resolve(requested) : smokeOutput ? undefined : lastProject();
-    if (initial) await openProject(initial);
+    window.once('ready-to-show', () => {
+      if (!smokeOutput) window?.show();
+    });
+
+    try {
+      const child = await withRetry(
+        () => startWorkspace(),
+        (failure) => logStartup(`retrying after ${failure.message}`),
+      );
+      if (child) {
+        child.once('exit', () => {
+          if (backend !== child || shuttingDown) return;
+          backend = undefined;
+          gateway = undefined;
+          dialog.showErrorBox(
+            'Workspace stopped',
+            'The local service stopped unexpectedly. Restart DaveCode to resume.',
+          );
+        });
+      }
+      if (!smokeOutput && window && !window.isVisible()) window.show();
+    } catch (error) {
+      const failure = asStartupError(error, 'backend');
+      logStartup(`failed: ${failure.message}`);
+      checkpoint('project-start-failed');
+      await stopBackend();
+      if (smokeOutput) {
+        console.error(`Desktop startup failed: ${failure.message}`);
+        app.exit(1);
+        return;
+      }
+      dialog.showErrorBox('Could not start DaveCode', startupMessage(failure, startupLogFile()));
+      app.exit(1);
+      return;
+    }
+
     const smoke = process.env.DAVECODE_DESKTOP_SMOKE_DIR;
     if (smoke) {
       try {
@@ -521,10 +655,16 @@ else {
       return;
     }
   });
+
   app.on('before-quit', (event) => {
-    if (quitting) return;
+    if (shuttingDown) return;
     event.preventDefault();
-    quitting = true;
+    if (!closeConfirmed && !smokeOutput && terminals.size > 0 && window && !window.isDestroyed()) {
+      // Trigger the same confirmation flow as clicking the window close button.
+      window.close();
+      return;
+    }
+    shuttingDown = true;
     void stopBackend().finally(() => app.exit(0));
   });
 }

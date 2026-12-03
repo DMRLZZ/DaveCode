@@ -4,7 +4,7 @@
  * `gh` is run the same way. Nothing is ever force-pushed and no history is rewritten.
  */
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { assertSafeRef, Git, GitError } from '../autonomous/git';
 import type { AgentRunner } from '../orchestrator/contract';
 import { scrubSecrets } from '../orchestrator/runners';
+import { projectKeyDir } from '../paths';
 import { resolveOnPath } from '../providers/shared/cli';
 import {
   CHANGES_LIMITS,
@@ -58,11 +59,10 @@ const SLOW_MS = 10 * 60_000;
 
 /**
  * Where the isolated pane worktrees of `projectDir` live: under the DaveCode home, outside the
- * repository, one folder per project (first 16 hex digits of its path's SHA-256).
+ * repository, one folder per project (see `projectKeyDir`).
  */
 export function paneWorktreesDir(home: string, projectDir: string): string {
-  const key = createHash('sha256').update(path.resolve(projectDir)).digest('hex').slice(0, 16);
-  return path.join(home, 'panes', key);
+  return projectKeyDir(path.join(home, 'panes'), projectDir);
 }
 
 /** The worktree of pane workspace `id`, or undefined when the id is not a valid one. */

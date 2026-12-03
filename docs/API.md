@@ -618,8 +618,11 @@ Configuration (`goal.*`, all optional):
 
 One objective is split by a planner agent into subtasks, and each subtask runs headlessly in a
 vendor CLI the user is already signed in to (`claude` for Claude Code, `codex` for Codex, `agy`
-for Antigravity), inside its own git worktree. Successful tasks are merged into an integration
-branch that the user can apply. The contract lives in `packages/core/src/orchestrator/contract.ts`.
+for Antigravity). In `isolated` mode (git repositories with at least one commit), each task runs
+inside its own git worktree and merges into an integration branch that the user can apply. In
+`direct` mode (or when `auto` falls back on folders without git/commits), tasks run sequentially
+inside the project folder and track changed files by content snapshot. The contract lives in
+`packages/core/src/orchestrator/contract.ts`.
 
 The routes exist only when the gateway was given an `OrchestratorService`. The runtime behind
 `davecode start`, `davecode app`, `davecode chat` and the desktop app does that for its project
@@ -647,6 +650,7 @@ interface StartRunInput {
   maxTasks?: number; // 1–8, default 5
   planner?: 'claude' | 'codex' | 'agy'; // must be installed; default: first allowed of claude, codex, agy
   access?: 'edit' | 'full'; // default 'edit'; recorded on the run as `access`
+  workspaceMode?: 'isolated' | 'direct' | 'auto'; // default 'isolated'; 'direct' runs in folder with no git required; 'auto' uses 'isolated' when git is ready else 'direct'
 }
 interface AgentAvailability {
   agent: 'claude' | 'codex' | 'agy';
@@ -675,31 +679,36 @@ dropped); `from` is the position of `chunks[0]` in the stream, so chunk `i` has 
 
 Errors use the `/api` envelope with these codes:
 
-| Status | Code               | When                                                                            |
-| :----- | :----------------- | :------------------------------------------------------------------------------ |
-| 400    | `invalid_body`     | The start body failed validation (the zod message is included)                  |
-| 404    | `not_found`        | Unknown run id                                                                  |
-| 409    | `no_agents`        | None of the requested agents is available                                       |
-| 409    | `not_a_repository` | The project is not a git repository with at least one commit                    |
-| 409    | `busy`             | Another run is active in this project (one at a time)                           |
-| 409    | `not_appliable`    | Apply refused: the run is not `done`, was already applied, or the tree is dirty |
-| 409    | `not_active`       | Cancel refused: the run is already over                                         |
+| Status | Code               | When                                                                                             |
+| :----- | :----------------- | :----------------------------------------------------------------------------------------------- |
+| 400    | `invalid_body`     | The start body failed validation (the zod message is included)                                   |
+| 400    | `invalid_query`    | `?project=` is not a 16-hex project id                                                           |
+| 404    | `not_found`        | Unknown run id or unapproved project id                                                          |
+| 409    | `no_agents`        | None of the requested agents is available                                                        |
+| 409    | `not_a_repository` | `isolated` mode requested on a folder without a git repository, commit, or attached branch       |
+| 409    | `busy`             | Another run is active in this project (one at a time)                                            |
+| 409    | `not_appliable`    | Apply refused: run is not `done`, direct mode (already in place), already applied, or dirty tree |
+| 409    | `not_active`       | Cancel refused: the run is already over                                                          |
 
 Run status (`OrchestratorRunStatus`): `planning` (the planner is splitting the objective), then
-`running` (tasks run or wait for their dependencies, at most 3 at a time), then `done` (every
-task finished and the results are on the integration branch), `failed` (planning failed or no
-task succeeded) or `cancelled`. Task status (`OrchestratorTaskStatus`): `pending`, `running`,
-`done` (committed and merged into the integration branch), `failed`, `conflict` (finished, but
-its branch conflicts with the integration branch, so it stays unmerged), `cancelled` and
-`skipped` (a dependency did not finish). `error` fields are short and redacted, never a secret.
+`running` (tasks run or wait for their dependencies — up to 3 in parallel in `isolated` mode, or
+sequentially 1 at a time in `direct` mode), then `done` (at least one task finished; in `isolated`
+mode merged onto the integration branch, in `direct` mode already written in place), `failed`
+(planning failed or no task succeeded) or `cancelled`. Task status (`OrchestratorTaskStatus`):
+`pending`, `running`, `done` (merged into the integration branch in `isolated` mode, or recorded
+via snapshot diff in `direct` mode), `failed`, `conflict` (finished, but its branch conflicts with
+the integration branch, so it stays unmerged), `cancelled` and `skipped` (a dependency did not
+finish). `error` fields are short and redacted, never a secret.
 
-Git: a run starts from the current branch and commit (`baseBranch`, `baseCommit`). It creates the
-integration branch `davecode/run-<id>` and one `davecode/run-<id>-<taskId>` branch per task, each
-checked out in a worktree under `<DAVECODE_HOME>/worktrees/<project key>/<id>/<taskId>`, outside
-the repository (the key is the first 16 hex digits of the SHA-256 of the project path). The
-orchestrator never touches the user's working tree until `apply`, which merges the integration
-branch into `baseBranch` and only when the tree is clean. It never pushes. Cleaning up a run
-removes its worktrees but keeps the branches, so nothing an agent did is lost.
+Git / Direct workspace: in `isolated` mode, a run starts from the current branch and commit
+(`baseBranch`, `baseCommit`), creates `davecode/run-<id>` and one worktree per task under
+`<DAVECODE_HOME>/worktrees/<project key>/<id>/<taskId>`, and never touches the working tree until
+`apply`. In `direct` mode (or when `auto` falls back on a folder without git/commits), tasks run
+sequentially directly inside the project folder and track changed files by content snapshot — no
+git repository or `apply` step is needed. Each planned task may include a short `rationale`
+explaining why the planner chose that agent. Multi-folder desktop hosts accept an optional
+`?project=<16-hex-id>` query parameter on `/api/orchestrator/*` and `/api/changes/*` routes and
+record `projectId` on runs.
 
 Progress is streamed on `/api/events` as:
 
@@ -709,9 +718,10 @@ Progress is streamed on `/api/events` as:
   `"plan"`, already reduced to plain text. `seq` counts the chunks of that stream from 0 and
   lines up with the transcript, so a client can merge the two without repeating a line.
 
-From the terminal: `davecode orchestrate "<objective>" [--agents claude,codex,agy]
-[--max-tasks <n>] [--full-access] [--apply]`, `davecode orchestrate --list` and
-`davecode orchestrate --apply-run <id>` run the same service in-process.
+From the terminal: `davecode orchestrate "<objective>" [--planner claude|codex|agy]
+[--agents claude,codex,agy] [--max-tasks <n>] [--project <dir>] [--full-access] [--apply]`,
+`davecode orchestrate --list` and `davecode orchestrate --apply-run <id>` run the same service
+in-process.
 
 ### Agent chats
 
@@ -887,6 +897,7 @@ Errors use the `/api` envelope with these codes:
 | Status | Code                | When                                                                 |
 | :----- | :------------------ | :------------------------------------------------------------------- |
 | 400    | `invalid_body`      | The body failed validation (the zod message is included)             |
+| 400    | `invalid_query`     | `?project=` is not a 16-hex project id                               |
 | 400    | `invalid`           | The request makes no sense here (merge `main`, ship a detached HEAD) |
 | 404    | `not_found`         | Unknown workspace, or a file without changes in `?path=`             |
 | 409    | `not_a_repository`  | The project is not a git repository with at least one commit         |

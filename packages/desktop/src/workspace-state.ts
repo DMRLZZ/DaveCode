@@ -22,6 +22,11 @@ const sessionSchema = z.object({
   key,
   kind: z.enum(PANE_KINDS),
   name: z.string().min(1).max(40),
+  /** Approved project id this session runs in (multi-folder workspaces). */
+  projectId: z
+    .string()
+    .regex(/^[a-f0-9]{16}$/)
+    .optional(),
   /** Same rule as `openSchema`: an isolated workspace id, never a path. */
   workspace: z
     .string()
@@ -67,11 +72,17 @@ export const workspaceStateSchema = z.object({
   zoomed: key.optional(),
   sidebar: z.boolean(),
   access: z.enum(['edit', 'full']),
+  workspaceMode: z.enum(['auto', 'direct', 'isolated']).optional(),
 });
 
 export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
 
-/** `<userData>/workspaces/<first 16 hex of sha256(project)>.json`: one file per project. */
+/** `<userData>/workspace.json`: unified multi-folder workspace layout. */
+export function globalWorkspaceFile(userData: string): string {
+  return join(userData, 'workspace.json');
+}
+
+/** `<userData>/workspaces/<first 16 hex of sha256(project)>.json`: legacy per-project file. */
 export function workspaceStateFile(userData: string, project: string): string {
   let folder = resolve(project);
   if (process.platform === 'win32') folder = folder.toLowerCase();

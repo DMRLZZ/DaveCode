@@ -1,4 +1,12 @@
-import { GitBranch, GitMerge, Maximize2, Minimize2, Square, TerminalSquare } from 'lucide-react';
+import {
+  Folder,
+  GitBranch,
+  GitMerge,
+  Maximize2,
+  Minimize2,
+  Square,
+  TerminalSquare,
+} from 'lucide-react';
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -33,15 +41,20 @@ const elapsed = (ms: number | undefined) => (ms === undefined ? '' : formatDurat
 type CardStatus = keyof typeof TASK_STATUS_LABEL;
 
 /**
- * One orchestrator run as a thread: the objective, the plan, and one live card per agent, all on
- * screen at once, so what every agent is doing is never hidden behind a selection.
+ * One orchestrator run as a studio thread: the objective, the plan, and one live card per agent
+ * showing why DaveCode picked that agent, live output, changed files, and a 1-click button to
+ * jump into an interactive terminal with that agent.
  */
 export function RunThread({
   run,
+  folderName,
   onOpenTerminals,
+  onOpenAgentTerminal,
 }: {
   run: OrchestratorRun;
+  folderName?: string | undefined;
   onOpenTerminals: () => void;
+  onOpenAgentTerminal?: (agent: OrchestratorAgent, projectId?: string) => void;
 }) {
   const active = isActiveRun(run);
   const now = useNow(active);
@@ -52,6 +65,7 @@ export function RunThread({
   const [expanded, setExpanded] = useState<string>();
   const plan = planStatus(run);
   const files = runChangedFiles(run);
+  const direct = run.workspaceMode === 'direct';
   const toggle = (id: string) => setExpanded((current) => (current === id ? undefined : id));
 
   const doCancel = () =>
@@ -69,36 +83,48 @@ export function RunThread({
   return (
     <section
       aria-label="Orchestrator run"
-      className="flex h-full min-h-0 flex-col font-mono text-[11px] text-zinc-400"
+      className="flex h-full min-h-0 flex-col bg-[var(--ws-canvas)] font-sans text-[12px] text-zinc-400"
     >
-      <header className="flex h-9 shrink-0 items-center gap-3 border-b border-zinc-800 px-3">
+      <header className="flex h-10 shrink-0 items-center gap-3 border-b border-[var(--ws-border)] bg-[var(--ws-frame)] px-4">
         <span
           aria-hidden
-          className={cn('size-1.5 shrink-0 rounded-full bg-white', active && 'animate-pulse')}
+          className={cn('size-2 shrink-0 rounded-full bg-white', active && 'animate-pulse')}
         />
-        <span className={cn('shrink-0', STATUS_TEXT[run.status])} aria-live="polite">
+        <span
+          className={cn('shrink-0 font-medium capitalize', STATUS_TEXT[run.status])}
+          aria-live="polite"
+        >
           {RUN_STATUS_LABEL[run.status]}
-          {run.appliedAt && <span className="text-zinc-500"> · applied</span>}
+          {run.appliedAt && <span className="font-normal text-zinc-500"> · applied</span>}
         </span>
         {runProgress(run) && (
-          <span className="shrink-0 tabular-nums text-zinc-500">{runProgress(run)} tasks</span>
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500">
+            {runProgress(run)} tasks
+          </span>
         )}
-        <span className="shrink-0 tabular-nums text-zinc-600">
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500">
           {elapsed(runElapsedMs(run, now))}
         </span>
-        {run.baseBranch && (
-          <span
-            className="flex min-w-0 items-center gap-1 text-zinc-500"
-            title={`${run.baseBranch} → ${run.integrationBranch ?? ''}`}
-          >
-            <GitBranch aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">
-              {run.baseBranch}
-              {run.integrationBranch && (
-                <span className="text-zinc-600"> → {run.integrationBranch}</span>
-              )}
-            </span>
+        {direct ? (
+          <span className="flex min-w-0 items-center gap-1 rounded bg-[var(--ws-surface)] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            <Folder aria-hidden className="size-3 shrink-0 text-zinc-500" />
+            <span className="truncate">{folderName ?? 'Local folder'}</span>
           </span>
+        ) : (
+          run.baseBranch && (
+            <span
+              className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-zinc-500"
+              title={`${run.baseBranch} → ${run.integrationBranch ?? ''}`}
+            >
+              <GitBranch aria-hidden className="size-3 shrink-0" />
+              <span className="truncate">
+                {run.baseBranch}
+                {run.integrationBranch && (
+                  <span className="text-zinc-600"> → {run.integrationBranch}</span>
+                )}
+              </span>
+            </span>
+          )
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {active && (
@@ -106,7 +132,7 @@ export function RunThread({
               type="button"
               onClick={doCancel}
               disabled={cancel.isPending}
-              className="flex h-6 items-center gap-1.5 rounded border border-zinc-700 px-2 text-zinc-200 hover:border-zinc-500 hover:text-white disabled:opacity-50"
+              className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--ws-border-strong)] px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-[var(--ws-elevated)] disabled:opacity-50"
             >
               <Square aria-hidden className="size-2.5" />
               {cancel.isPending ? 'Cancelling…' : 'Cancel'}
@@ -117,24 +143,25 @@ export function RunThread({
             type="button"
             onClick={onOpenTerminals}
             title="Back to the terminals"
-            className="flex h-6 items-center gap-1.5 rounded px-2 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-100"
+            className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-zinc-400 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
           >
-            <TerminalSquare aria-hidden className="size-3" />
+            <TerminalSquare aria-hidden className="size-3.5" />
             Terminals
           </button>
         </span>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-4 p-4">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-5">
           <div className="flex justify-end">
-            <div className="max-w-[80%] rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
-              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-100">
+            <div className="max-w-[78%] rounded-xl border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] px-4 py-3">
+              <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-100">
                 {run.objective}
               </p>
-              <p className="mt-1 text-right text-zinc-600">
+              <p className="mt-1.5 text-right font-mono text-[10px] text-zinc-500">
                 {formatRelative(Date.parse(run.createdAt))}
-                {run.access === 'full' && ' · agents may run commands'}
+                {run.access === 'full' && ' · full access'}
+                {direct && ' · direct in folder'}
               </p>
             </div>
           </div>
@@ -142,36 +169,45 @@ export function RunThread({
           <Narration>
             {run.status === 'planning' ? (
               <>
-                <AgentName agent={run.planner} /> is reading the project and splitting the objective
-                into tasks.
+                <AgentName agent={run.planner} /> is reading the project and choosing the best agent
+                plan for this objective.
               </>
             ) : run.tasks.length > 0 ? (
-              <>
-                <AgentName agent={run.planner} /> planned {run.tasks.length}{' '}
-                {run.tasks.length === 1 ? 'task' : 'tasks'}. Each one runs in its own git worktree;
-                your files stay untouched until you apply the result.
-              </>
+              direct ? (
+                <>
+                  <AgentName agent={run.planner} /> planned {run.tasks.length}{' '}
+                  {run.tasks.length === 1 ? 'task' : 'tasks'} directly in{' '}
+                  <span className="font-medium text-zinc-200">{folderName ?? 'your folder'}</span>.
+                  Changes land live — no git branches needed.
+                </>
+              ) : (
+                <>
+                  <AgentName agent={run.planner} /> planned {run.tasks.length}{' '}
+                  {run.tasks.length === 1 ? 'task' : 'tasks'}. Each runs in its own isolated git
+                  worktree; your files stay untouched until you press Apply.
+                </>
+              )
             ) : (
-              <>The run ended before there was a plan.</>
+              <>The run ended before a plan was produced.</>
             )}
           </Narration>
 
           <ul
             aria-label="Agents"
-            className="grid gap-2"
-            style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))' }}
+            className="grid gap-3"
+            style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))' }}
           >
             <AgentCard
               runId={run.id}
               taskId={PLAN_TASK_ID}
               tag="plan"
-              title="Plan the work"
+              title="Plan & agent routing"
               agent={run.planner}
               status={plan}
               time={elapsed(planElapsedMs(run, now))}
               expanded={expanded === PLAN_TASK_ID}
               onToggle={toggle}
-              empty={plan === 'running' ? 'The planner is starting…' : 'No planner output.'}
+              empty={plan === 'running' ? 'Analyzing the folder…' : 'No planner output.'}
               plan={run.tasks}
             />
             {run.tasks.map((task) => (
@@ -182,28 +218,35 @@ export function RunThread({
                 time={elapsed(taskElapsedMs(task, now))}
                 expanded={expanded === task.id}
                 onToggle={toggle}
+                onOpenTerminal={
+                  onOpenAgentTerminal
+                    ? () => onOpenAgentTerminal(task.agent, run.projectId)
+                    : undefined
+                }
               />
             ))}
           </ul>
 
           {!active && (
             <Narration>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {run.summary && (
-                  <p className="whitespace-pre-wrap break-words leading-relaxed text-zinc-200">
+                  <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-200">
                     {run.summary}
                   </p>
                 )}
                 {run.error && run.error !== run.summary && (
-                  <p className="whitespace-pre-wrap break-words text-red-400">{run.error}</p>
+                  <p className="whitespace-pre-wrap break-words text-[12px] text-red-400">
+                    {run.error}
+                  </p>
                 )}
                 {files.length > 0 && (
-                  <details>
-                    <summary className="cursor-pointer text-zinc-500 hover:text-zinc-200">
-                      {files.length === 1 ? '1 file changed' : `${files.length} files changed`} on{' '}
-                      {run.integrationBranch}
+                  <details className="rounded-lg border border-[var(--ws-border)] bg-[var(--ws-surface)] px-3 py-2">
+                    <summary className="cursor-pointer font-mono text-[11px] text-zinc-300 hover:text-zinc-100">
+                      {files.length === 1 ? '1 file changed' : `${files.length} files changed`}
+                      {!direct && run.integrationBranch ? ` on ${run.integrationBranch}` : ''}
                     </summary>
-                    <ul className="mt-1 max-h-40 overflow-y-auto text-zinc-300">
+                    <ul className="mt-2 max-h-40 space-y-0.5 overflow-y-auto font-mono text-[11px] text-zinc-400">
                       {files.map((file) => (
                         <li key={file} className="truncate" title={file}>
                           {file}
@@ -221,7 +264,10 @@ export function RunThread({
           {notice && (
             <p
               role={notice.error ? 'alert' : 'status'}
-              className={cn('break-words', notice.error ? 'text-red-400' : 'text-zinc-300')}
+              className={cn(
+                'break-words text-[12px]',
+                notice.error ? 'text-red-400' : 'text-zinc-300',
+              )}
             >
               {notice.text}
             </p>
@@ -246,7 +292,7 @@ function ApplyButton({
       type="button"
       onClick={onApply}
       disabled={pending}
-      className="flex h-6 max-w-full items-center gap-1.5 rounded border border-zinc-500 bg-zinc-100 px-2 text-black hover:bg-white disabled:opacity-50"
+      className="flex h-7 max-w-full items-center gap-1.5 rounded-md bg-zinc-100 px-2.5 text-[11px] font-medium text-black transition-colors hover:bg-white disabled:opacity-50"
     >
       <GitMerge aria-hidden className="size-3 shrink-0" />
       <span className="truncate">
@@ -259,17 +305,17 @@ function ApplyButton({
 /** A line from DaveCode itself, between the user's objective and the agents' cards. */
 function Narration({ children }: { children: ReactNode }) {
   return (
-    <div className="flex gap-2">
-      <span aria-hidden className="mt-1 size-1.5 shrink-0 rounded-full bg-white" />
-      <div className="min-w-0 flex-1 leading-relaxed text-zinc-400">{children}</div>
+    <div className="flex gap-2.5">
+      <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-zinc-300" />
+      <div className="min-w-0 flex-1 text-[13px] leading-relaxed text-zinc-400">{children}</div>
     </div>
   );
 }
 
 function AgentName({ agent }: { agent: OrchestratorAgent | undefined }) {
-  if (!agent) return <span className="text-zinc-300">The planner</span>;
+  if (!agent) return <span className="font-medium text-zinc-200">The planner</span>;
   return (
-    <span className="inline-flex items-center gap-1.5 text-zinc-200">
+    <span className="inline-flex items-center gap-1.5 font-medium text-zinc-100">
       <AgentDot agent={agent} />
       {kindMeta(agent).label}
     </span>
@@ -282,12 +328,14 @@ function TaskCard({
   time,
   expanded,
   onToggle,
+  onOpenTerminal,
 }: {
   run: OrchestratorRun;
   task: OrchestratorTask;
   time: string;
   expanded: boolean;
   onToggle: (id: string) => void;
+  onOpenTerminal?: (() => void) | undefined;
 }) {
   const showError =
     task.error &&
@@ -299,15 +347,17 @@ function TaskCard({
       taskId={task.id}
       tag={task.id}
       title={task.title}
+      rationale={task.rationale}
       agent={task.agent}
       status={task.status}
       time={time}
       expanded={expanded}
       onToggle={onToggle}
+      onOpenTerminal={onOpenTerminal}
       empty={
         task.status === 'pending'
-          ? `Waiting for ${task.dependsOn.length > 0 ? task.dependsOn.join(', ') : 'a free slot'}.`
-          : 'No output.'
+          ? `Waiting for ${task.dependsOn.length > 0 ? task.dependsOn.join(', ') : 'its turn'}.`
+          : 'No output yet.'
       }
       summary={task.summary}
     >
@@ -336,11 +386,13 @@ function AgentCard({
   taskId,
   tag,
   title,
+  rationale,
   agent,
   status,
   time,
   expanded,
   onToggle,
+  onOpenTerminal,
   empty,
   summary,
   plan,
@@ -348,18 +400,17 @@ function AgentCard({
 }: {
   runId: string;
   taskId: string;
-  /** `plan`, `t1`, `t2`… */
   tag: string;
   title: string;
+  rationale?: string | undefined;
   agent: OrchestratorAgent | undefined;
   status: CardStatus;
   time: string;
   expanded: boolean;
   onToggle: (id: string) => void;
+  onOpenTerminal?: (() => void) | undefined;
   empty: string;
-  /** The agent's final reply, shown under its activity. */
   summary?: string | undefined;
-  /** For the planner's card: the tasks it came up with, shown instead of its JSON reply. */
   plan?: OrchestratorTask[] | undefined;
   children?: ReactNode;
 }) {
@@ -370,25 +421,40 @@ function AgentCard({
     <li
       data-agent-card={taskId}
       className={cn(
-        'flex min-w-0 flex-col border bg-black',
-        running ? 'border-zinc-600' : 'border-zinc-800',
-        expanded ? 'col-span-full h-[70vh]' : 'h-72',
+        'flex min-w-0 flex-col overflow-hidden rounded-xl border bg-[var(--ws-surface)] transition-colors',
+        running ? 'border-[var(--ws-border-strong)]' : 'border-[var(--ws-border)]',
+        expanded ? 'col-span-full h-[70vh]' : 'h-80',
       )}
     >
-      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-zinc-800 px-2">
+      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-[var(--ws-border)] px-3">
         <AgentDot agent={agent} pulse={running} />
-        <span className="shrink-0 text-zinc-300">{agent ? kindMeta(agent).label : 'agent'}</span>
-        <span className="shrink-0 text-zinc-600">{tag}</span>
-        <span className={cn('ml-auto shrink-0', STATUS_TEXT[status])}>
+        <span className="shrink-0 text-[12px] font-medium text-zinc-200">
+          {agent ? kindMeta(agent).label : 'Agent'}
+        </span>
+        <span className="shrink-0 font-mono text-[10px] text-zinc-500">{tag}</span>
+        <span className={cn('ml-auto shrink-0 font-mono text-[10px]', STATUS_TEXT[status])}>
           {TASK_STATUS_LABEL[status]}
         </span>
-        <span className="w-10 shrink-0 text-right tabular-nums text-zinc-600">{time}</span>
+        <span className="w-10 shrink-0 text-right font-mono text-[10px] tabular-nums text-zinc-500">
+          {time}
+        </span>
+        {onOpenTerminal && (
+          <button
+            type="button"
+            aria-label={`Open ${agent ? kindMeta(agent).label : 'agent'} terminal`}
+            title="Open interactive terminal with this agent"
+            onClick={onOpenTerminal}
+            className="rounded p-1 text-zinc-500 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
+          >
+            <TerminalSquare aria-hidden className="size-3" />
+          </button>
+        )}
         <button
           type="button"
           aria-label={expanded ? `Shrink ${title}` : `Expand ${title}`}
           aria-expanded={expanded}
           onClick={() => onToggle(taskId)}
-          className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+          className="rounded p-1 text-zinc-500 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
         >
           {expanded ? (
             <Minimize2 aria-hidden className="size-3" />
@@ -397,15 +463,22 @@ function AgentCard({
           )}
         </button>
       </header>
-      <p
-        className={cn(
-          'shrink-0 border-b border-zinc-900 px-2 py-1 text-zinc-100',
-          !expanded && 'truncate',
+      <div className="shrink-0 border-b border-[var(--ws-border)] px-3 py-2">
+        <p
+          className={cn('text-[12.5px] font-medium text-zinc-100', !expanded && 'truncate')}
+          title={title}
+        >
+          {title}
+        </p>
+        {rationale && (
+          <p
+            className={cn('mt-0.5 text-[11px] text-zinc-500', !expanded && 'truncate')}
+            title={rationale}
+          >
+            {rationale}
+          </p>
         )}
-        title={title}
-      >
-        {title}
-      </p>
+      </div>
       <OutputLog
         key={`${runId}:${taskId}`}
         lines={lines}
@@ -416,15 +489,18 @@ function AgentCard({
         {plan && plan.length > 0 && (
           <ol
             aria-label="Planned tasks"
-            className="mt-1.5 space-y-0.5 border-t border-zinc-900 pt-1.5"
+            className="mt-2 space-y-1 border-t border-[var(--ws-border)] pt-2"
           >
             {plan.map((task) => (
               <li key={task.id} className="flex items-baseline gap-2">
-                <span className="w-5 shrink-0 text-zinc-600">{task.id}</span>
+                <span className="w-5 shrink-0 font-mono text-[10px] text-zinc-500">{task.id}</span>
                 <AgentDot agent={task.agent} />
-                <span className="w-10 shrink-0 text-zinc-500">{task.agent}</span>
-                <span className="min-w-0 break-words text-zinc-200">
+                <span className="w-12 shrink-0 font-mono text-[10px] text-zinc-400">
+                  {task.agent}
+                </span>
+                <span className="min-w-0 break-words text-[11px] text-zinc-200">
                   {task.title}
+                  {task.rationale && <span className="text-zinc-500"> · {task.rationale}</span>}
                   {task.dependsOn.length > 0 && (
                     <span className="text-zinc-600"> · after {task.dependsOn.join(', ')}</span>
                   )}
@@ -435,7 +511,7 @@ function AgentCard({
         )}
       </OutputLog>
       {children && (
-        <footer className="flex max-h-16 shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 overflow-y-auto border-t border-zinc-900 px-2 py-1 text-zinc-600">
+        <footer className="flex max-h-16 shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 overflow-y-auto border-t border-[var(--ws-border)] px-3 py-1.5 font-mono text-[10px] text-zinc-500">
           {children}
         </footer>
       )}
@@ -446,7 +522,7 @@ function AgentCard({
 const LINE_CLASS: Record<OutputLine['kind'], string> = {
   text: 'text-zinc-300',
   tool: 'text-zinc-500',
-  status: 'text-zinc-600',
+  status: 'text-zinc-500',
   error: 'text-red-400',
 };
 
@@ -462,7 +538,6 @@ function OutputLog({
   label: string;
   empty: string;
   summary: string | undefined;
-  /** Shown after the lines, inside the scrolling area. */
   children?: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -472,7 +547,6 @@ function OutputLog({
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [lines, summary]);
-  // The agent's last message is its summary; printing both would say it twice.
   const last = lines.at(-1);
   const repeated = summary !== undefined && last?.kind === 'text' && summary.endsWith(last.text);
   return (
@@ -486,10 +560,10 @@ function OutputLog({
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
-      className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5 leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-zinc-600"
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-zinc-600"
     >
       {lines.length === 0 && !summary && !children ? (
-        <p className="text-zinc-600">{empty}</p>
+        <p className="text-zinc-500">{empty}</p>
       ) : (
         lines.map((line) => (
           <div
@@ -501,7 +575,7 @@ function OutputLog({
         ))
       )}
       {summary && !repeated && (
-        <p className="mt-1.5 whitespace-pre-wrap break-words border-t border-zinc-900 pt-1.5 text-zinc-200">
+        <p className="mt-2 whitespace-pre-wrap break-words border-t border-[var(--ws-border)] pt-2 text-zinc-200">
           {summary}
         </p>
       )}

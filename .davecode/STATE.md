@@ -1,15 +1,13 @@
 # DaveCode: project state
 
-_Last updated: 2026-11-17_
+_Last updated: 2026-12-02_
 
 ## Current focus
 
-**v0.9.0 prepared on `feat/onboarding`** (v0.8.0 released): a first-run setup, every major CLI agent with YOLO mode, agent chats with per-turn diffs, terminal themes, light mode, the Windows shell choice, right-click paste and notifications, on top of a desktop workspace with a session sidebar, tiling panes (split, resize, rename, maximize, minimize) and an orchestrator thread with one live card per agent; isolated panes (one git worktree and branch per pane) with a Changes panel that reviews diffs and commits, pushes, opens pull requests or merges a pane back; the orchestrator (one objective split across Claude Code, Codex and Antigravity in git worktrees, applied on demand), real terminal panes in the desktop app, plus the monochrome terminal and desktop workspace with the bird mark, first-run
-setup, DaveCode accounts on Cloudflare (`davecode-auth` + D1 at `auth.davecode.app`),
-official vendor sign-in for Claude Code, Codex and Antigravity (`agy`), desktop installers
-for Windows, macOS and Linux, and the public site at `davecode.app` served from the
-`davecode-site` Cloudflare Worker. The CLI is published on npm as `@dmrlzz/davecode@0.8.0`
-(installed command `davecode`); 0.9.0 is not released yet.
+**v0.10.0 (studio workspace)**: the desktop app opens straight on its folders and panes (no
+sign-in, setup, welcome page or `.davecode/` prompt), several folders at once, orchestrator
+`direct`/`auto`/`isolated` modes with automatic agent choice and a per-task `rationale`,
+navigation and close guards, and notifications armed only by the user's own submission.
 
 ## In progress
 
@@ -66,6 +64,13 @@ for Windows, macOS and Linux, and the public site at `davecode.app` served from 
   Bash, light mode, GitHub Light theme), right-click paste, a pane notification, a restart that
   remembered everything, and a Claude Code chat that created a file, showed its diff and remembered
   it in a follow-up.
+- **Studio workspace** (v0.10.0): `packages/core/src/orchestrator/direct.ts` (content
+  snapshots for runs without git), planner agent profiles, `packages/desktop/src/projects.ts`
+  (persistent multi-folder list, `?project=<id>` on `/api/orchestrator/*` and `/api/changes/*`),
+  `SettingsModal`, and `projectKeyDir` in `packages/core/src/paths.ts` (Windows folder keys are
+  lower-cased; 0.9.0 folders are still found). The desktop no longer mounts the dashboard,
+  onboarding or Chats (`Onboarding.tsx` and `ChatView.tsx` are unused). Audited by three QA
+  agents (core, desktop/server, UI) before release.
 - **Desktop terminals**: real PTY panes (`@lydell/node-pty` + xterm.js) for a shell, Claude Code,
   Codex, Antigravity and DaveCode; the desktop opens on them and reopens the last project.
 
@@ -82,8 +87,8 @@ None.
   signed ad hoc, so Gatekeeper asks for Open Anyway in Privacy & Security on first launch). Only
   certificates remove this: Apple Developer Program for macOS; SignPath Foundation, Azure
   Artifact Signing or a CA certificate for Windows.
-- With `access: edit` (the default) Claude Code runs no shell command in orchestrator tasks;
-  `full` lets it, with the user's own permissions and no sandbox.
+- With `access: edit` Claude Code runs no shell command in orchestrator tasks; `full` (the
+  desktop default since 0.10.0) lets it, with the user's own permissions and no sandbox.
 - Restored sessions start fresh: the app brings back their names, panes and folders, not what
   ran in them (an agent starts a new conversation).
 - Codex CLI, Claude Code and Antigravity (`agy`) passed live adapter completion checks on Windows.
@@ -117,6 +122,8 @@ None.
 | 2026-11-16 | Signing is driven only by CI secrets; a build without them is identical to the unsigned build |
 | 2026-11-17 | Preferences live in the desktop app's data folder: the page's own storage changes origin every launch |
 | 2026-11-17 | YOLO flags come only from the app's registry, checked against each CLI's help; agents without one keep their settings |
+| 2026-12-02 | Desktop runs default to `direct` mode and `full` access; worktrees and edit-only are one click away and remembered |
+| 2026-12-02 | The desktop app needs no DaveCode account; the terminal version keeps sign-in |
 | 2026-11-17 | Chats run in the project checkout, not a worktree; each turn's diff is computed from a `git stash create` snapshot |
 
 ## Activity log
@@ -151,3 +158,6 @@ None.
 - 2026-11-17: v0.8.0 released (GitHub and npm). v0.9.0 prepared: first-run setup, twelve agents,
   YOLO mode, chats with diffs, themes and light mode, Windows shell choice, right click,
   notifications.
+- 2026-11-17: v0.9.0 released (GitHub and npm).
+- 2026-12-02: v0.10.0 prepared: studio workspace, orchestration without git, automatic agent
+  choice, several folders, navigation and close guards, exact notifications.

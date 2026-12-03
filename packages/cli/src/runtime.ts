@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -27,6 +26,7 @@ import {
   type OrchestratorService,
   ProjectBrain,
   ProjectBrainSource,
+  projectKeyDir,
   WorkspaceLock,
 } from '@davecode/core';
 import { type GatewayOptions, type ProjectInfo, startGateway } from '@davecode/server';
@@ -130,8 +130,7 @@ export function wireProject(
  * outside the repository, one folder per project (first 16 hex digits of its path's SHA-256).
  */
 export function orchestratorWorktreesDir(home: string, projectDir: string): string {
-  const key = createHash('sha256').update(resolve(projectDir)).digest('hex').slice(0, 16);
-  return join(home, 'worktrees', key);
+  return projectKeyDir(join(home, 'worktrees'), projectDir);
 }
 
 /**
@@ -140,6 +139,7 @@ export function orchestratorWorktreesDir(home: string, projectDir: string): stri
  */
 export function createProjectOrchestrator(options: {
   projectDir: string;
+  projectId?: string;
   home: string;
   env: NodeJS.ProcessEnv;
   events: EventBus;
@@ -147,6 +147,7 @@ export function createProjectOrchestrator(options: {
   const projectDir = resolve(options.projectDir);
   return createOrchestratorService({
     projectDir,
+    ...(options.projectId ? { projectId: options.projectId } : {}),
     home: options.home,
     events: options.events,
     runner: createCliAgentRunner({ env: options.env }),
@@ -226,11 +227,15 @@ export interface RuntimeOptions {
    * built for the project when the gateway binds to loopback.
    */
   orchestrator?: OrchestratorService | false;
+  /** Optional multi-project orchestrator resolver (used by the multi-folder desktop app). */
+  resolveOrchestrator?: GatewayOptions['resolveOrchestrator'];
   /**
    * Changes review to serve, or false for none. By default one is built for the project when the
    * gateway binds to loopback.
    */
   changes?: ChangesService | false;
+  /** Optional multi-project changes resolver (used by the multi-folder desktop app). */
+  resolveChanges?: GatewayOptions['resolveChanges'];
   /**
    * Agent chats to serve (closed with the runtime), or false for none. By default one is built
    * for the project when the gateway binds to loopback.
@@ -362,7 +367,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
       logger: options.logger ?? false,
       ...(account ? { account } : {}),
       ...(orchestrator ? { orchestrator } : {}),
+      ...(options.resolveOrchestrator ? { resolveOrchestrator: options.resolveOrchestrator } : {}),
       ...(changes ? { changes } : {}),
+      ...(options.resolveChanges ? { resolveChanges: options.resolveChanges } : {}),
       ...(chat ? { chat } : {}),
       ...((options.loginLauncher ?? loginLauncher)
         ? { loginLauncher: options.loginLauncher ?? loginLauncher }

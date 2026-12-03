@@ -1,4 +1,15 @@
-import { Columns3, GitCompareArrows, PanelLeftOpen, Plus, SendHorizontal } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Columns3,
+  Folder,
+  GitCompareArrows,
+  PanelLeftOpen,
+  Plus,
+  SendHorizontal,
+  Sparkles,
+  TerminalSquare,
+} from 'lucide-react';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -12,13 +23,14 @@ import {
 } from 'react';
 import { errorMessage } from '../../lib/api';
 import { changedFileCount, shortBranch } from '../../lib/changes';
-import { isChatAgent, isChatBusy, sortedChats } from '../../lib/chat';
 import { cn } from '../../lib/cn';
-import { useChatMap, useOrchestratorRunMap } from '../../lib/data';
+import { useOrchestratorRunMap } from '../../lib/data';
 import {
-  chooseProject,
+  type DesktopProject,
   onNotificationClick,
   type PaneKind,
+  type ProjectsSnapshot,
+  projectsBridge,
   type TerminalBridge,
   workspaceBridge,
 } from '../../lib/desktop';
@@ -41,19 +53,20 @@ import {
   startRequest,
   toggleAgent,
 } from '../../lib/orchestrator';
-import { getPreferences, usePreferences } from '../../lib/preferences';
+import { usePreferences } from '../../lib/preferences';
 import {
   useChangesWorkspaces,
-  useChats,
-  useCreateChat,
   useCreateWorkspace,
   useOrchestratorAgents,
   useOrchestratorRuns,
   useStartOrchestratorRun,
-  useTasks,
 } from '../../lib/queries';
 import { workspaceAction } from '../../lib/sessions';
-import type { OrchestratorAccess, OrchestratorAgent } from '../../lib/types';
+import type {
+  OrchestratorAccess,
+  OrchestratorAgent,
+  OrchestratorRequestedMode,
+} from '../../lib/types';
 import {
   EMPTY_WORKSPACE,
   initialWorkspace,
@@ -65,14 +78,20 @@ import {
   workspaceReducer,
 } from '../../lib/workspace';
 import { ChangesPanel } from './Changes';
-import { ChatView } from './ChatView';
 import { KINDS, kindMeta } from './kinds';
-import { AccessToggle, AgentChips, type BarMode, ModeSwitch, PlannerPicker } from './Orchestrator';
+import {
+  AccessToggle,
+  AgentRoutingMenu,
+  type BarMode,
+  ModeSwitch,
+  WorkspaceModePill,
+} from './Orchestrator';
 import { Pane, type PaneAttention } from './Pane';
 import { RunThread } from './RunThread';
 import { SessionSidebar, type SidebarSession } from './SessionSidebar';
+import { SettingsModal } from './SettingsModal';
 
-type View = 'terminals' | 'run' | 'chat';
+type View = 'terminals' | 'run';
 type Target = 'agents' | 'focused';
 
 /** How long the page waits for the saved workspace before it opens a fresh one. */
@@ -80,39 +99,49 @@ const LOAD_TIMEOUT_MS = 3000;
 /** A burst of changes (a border being dragged) is saved once it settles. */
 const SAVE_DELAY_MS = 300;
 
-/** What the workspace opens with: the last launch's sessions and preferences, or a shell. */
+/** What the workspace opens with: the last launch's sessions, layout and preferences. */
 interface Opening {
   state: WorkspaceState;
   sidebar: boolean;
   access: OrchestratorAccess;
+  workspaceMode: OrchestratorRequestedMode;
+  projects: DesktopProject[];
+  activeProjectId?: string | undefined;
   /** Isolated sessions brought back from the last launch, whose worktree may be gone since. */
   restoredIsolated: ReadonlySet<number>;
-  /** In chat mode, the first-run setup asks for a chat with this agent. */
-  firstChat?: OrchestratorAgent | undefined;
 }
 
-function freshOpening(): Opening {
-  // Right after the first-run setup, the chosen agent opens instead of a plain shell.
+function freshOpening(projects: DesktopProject[], activeProjectId?: string): Opening {
   const agent = takeFirstSession();
-  // In chat mode the agent answers in a chat instead, next to a plain shell.
-  if (agent && getPreferences().workMode === 'chat' && isChatAgent(agent)) {
-    return {
-      state: initialWorkspace(),
-      sidebar: true,
-      access: 'edit',
-      restoredIsolated: new Set(),
-      firstChat: agent,
-    };
-  }
-  const state = agent
-    ? workspaceReducer(EMPTY_WORKSPACE, { type: 'open', kind: agent, label: kindMeta(agent).label })
-    : initialWorkspace();
-  return { state, sidebar: true, access: 'edit', restoredIsolated: new Set() };
+  const base = agent
+    ? workspaceReducer(EMPTY_WORKSPACE, {
+        type: 'open',
+        kind: agent,
+        label: kindMeta(agent).label,
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+      })
+    : activeProjectId
+      ? workspaceReducer(EMPTY_WORKSPACE, {
+          type: 'open',
+          kind: 'shell',
+          label: 'Shell',
+          projectId: activeProjectId,
+        })
+      : initialWorkspace();
+  return {
+    state: base,
+    sidebar: true,
+    access: 'full',
+    workspaceMode: 'direct',
+    projects,
+    activeProjectId,
+    restoredIsolated: new Set(),
+  };
 }
 
 /**
- * The terminal workspace. It first asks the app for the project's last sessions and layout, so
- * no terminal starts only to be replaced a moment later.
+ * The studio workspace. Loads the saved open folders, sessions and layout before spawning
+ * any PTY so DaveCode opens directly where you left off.
  */
 export function Panes({ bridge, active }: { bridge: TerminalBridge; active: boolean }) {
   const [opening, setOpening] = useState<Opening>();
@@ -123,31 +152,45 @@ export function Panes({ bridge, active }: { bridge: TerminalBridge; active: bool
       settled = true;
       setOpening(value);
     };
-    const timer = window.setTimeout(() => finish(freshOpening()), LOAD_TIMEOUT_MS);
+    const timer = window.setTimeout(() => finish(freshOpening([])), LOAD_TIMEOUT_MS);
     const store = workspaceBridge();
-    if (!store) finish(freshOpening());
-    else {
-      store.load().then(
-        (value) => {
-          const saved = parseSavedWorkspace(value);
-          if (!saved) return finish(freshOpening());
-          const state = restoreWorkspace(saved) ?? initialWorkspace();
-          finish({
-            state,
-            sidebar: saved.sidebar,
-            access: saved.access,
-            restoredIsolated: new Set(state.sessions.filter((s) => s.workspace).map((s) => s.key)),
-          });
-        },
-        () => finish(freshOpening()),
-      );
-    }
+    const proj = projectsBridge();
+
+    const emptyProjects: ProjectsSnapshot = { projects: [] };
+    Promise.all([
+      store ? store.load().catch(() => undefined) : Promise.resolve(undefined),
+      proj ? proj.list().catch(() => emptyProjects) : Promise.resolve(emptyProjects),
+    ]).then(([savedRaw, projSnap]) => {
+      const projects = projSnap?.projects ?? [];
+      const activeProjectId = projSnap?.activeId ?? projects[0]?.id;
+      const saved = parseSavedWorkspace(savedRaw);
+      if (!saved) return finish(freshOpening(projects, activeProjectId));
+      const restored = restoreWorkspace(saved) ?? freshOpening(projects, activeProjectId).state;
+      const state = activeProjectId
+        ? {
+            ...restored,
+            sessions: restored.sessions.map((s) =>
+              s.projectId ? s : { ...s, projectId: activeProjectId },
+            ),
+          }
+        : restored;
+      finish({
+        state,
+        sidebar: saved.sidebar,
+        access: saved.access,
+        workspaceMode: saved.workspaceMode ?? 'direct',
+        projects,
+        activeProjectId,
+        restoredIsolated: new Set(state.sessions.filter((s) => s.workspace).map((s) => s.key)),
+      });
+    });
+
     return () => {
       settled = true;
       window.clearTimeout(timer);
     };
   }, []);
-  if (!opening) return <div aria-busy="true" className="h-full bg-black" />;
+  if (!opening) return <div aria-busy="true" className="h-full bg-[var(--ws-frame)]" />;
   return <Workspace bridge={bridge} active={active} opening={opening} />;
 }
 
@@ -180,7 +223,6 @@ function DividerHandle({
     const from = start.current;
     const box = area.current?.getBoundingClientRect();
     if (!from || !box || box.width === 0 || box.height === 0) return;
-    // Always from the layout the drag started with, so rounding never accumulates.
     const share = column
       ? (event.clientX - from.x) / box.width
       : (event.clientY - from.y) / box.height;
@@ -247,38 +289,86 @@ function Workspace({
   opening: Opening;
 }) {
   const [state, dispatch] = useReducer(workspaceReducer, opening.state);
+  const [projects, setProjects] = useState<DesktopProject[]>(opening.projects);
+  const [activeProjectId, setActiveProjectId] = useState<string | undefined>(
+    opening.activeProjectId,
+  );
   const [view, setView] = useState<View>('terminals');
   const [liveKeys, setLiveKeys] = useState<ReadonlySet<number>>(() => new Set());
   const [sidebar, setSidebar] = useState<'on' | 'off'>(opening.sidebar ? 'on' : 'off');
+  const [composerOpen, setComposerOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const writers = useRef(new Map<number, (data: string) => void>());
   const area = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState('');
 
-  const project = useTasks().data?.project?.name;
-  const pickProject = chooseProject();
+  // Keep open folders in sync when File -> Add folder (Ctrl+O) is used from the native menu.
+  useEffect(() => {
+    const proj = projectsBridge();
+    if (!proj) return;
+    return proj.onChanged((snapshot) => {
+      if (!snapshot || !Array.isArray(snapshot.projects)) return;
+      setProjects(snapshot.projects);
+      setActiveProjectId(snapshot.activeId ?? snapshot.projects[0]?.id);
+    });
+  }, []);
+
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const activeProject = activeProjectId ? projectById.get(activeProjectId) : projects[0];
+  const resolvedProjectId = activeProject?.id;
+
+  const handleAddProject = async () => {
+    const proj = projectsBridge();
+    if (!proj) return;
+    const result = await proj.add();
+    if (!result) return;
+    setProjects(result.projects);
+    setActiveProjectId(result.activeId ?? result.added?.id);
+  };
+
+  const handleSelectProject = (id: string) => {
+    setActiveProjectId(id);
+    void projectsBridge()?.select(id);
+  };
+
+  const handleRemoveProject = async (id: string) => {
+    const proj = projectsBridge();
+    if (!proj) return;
+    dispatch({ type: 'close-project', projectId: id });
+    const snapshot = await proj.remove(id);
+    if (!snapshot) return;
+    setProjects(snapshot.projects);
+    setActiveProjectId(snapshot.activeId ?? snapshot.projects[0]?.id);
+  };
 
   // --- Isolated workspaces and the changes review ---------------------------------------------
   const [isolate, setIsolate] = useState(false);
   const [addError, setAddError] = useState<string>();
   const createWorkspace = useCreateWorkspace();
-  const changesQuery = useChangesWorkspaces(active);
+  const changesQuery = useChangesWorkspaces(
+    active && Boolean(activeProject?.isGit),
+    resolvedProjectId,
+  );
   const workspaces = changesQuery.data ?? undefined;
-  const changesOffered = workspaces !== undefined;
-  // A session brought back from the last launch whose isolated worktree was removed since (from
-  // the Changes panel) has nowhere to run: close it once the list of worktrees is known.
-  const checkedRestored = useRef(opening.restoredIsolated.size === 0);
+  const gitChangesReady = Boolean(activeProject?.isGit) && workspaces !== undefined;
+
+  const checkedProjects = useRef(new Set<string>());
   useEffect(() => {
-    if (checkedRestored.current || workspaces === undefined) return;
-    checkedRestored.current = true;
+    if (opening.restoredIsolated.size === 0 || workspaces === undefined) return;
+    const scopeKey = resolvedProjectId ?? '__default__';
+    if (checkedProjects.current.has(scopeKey)) return;
+    checkedProjects.current.add(scopeKey);
     const ids = new Set(workspaces.map((w) => w.id));
     for (const session of state.sessions) {
       if (!opening.restoredIsolated.has(session.key)) continue;
+      if ((session.projectId ?? resolvedProjectId) !== resolvedProjectId) continue;
       if (session.workspace && !ids.has(session.workspace)) {
         dispatch({ type: 'close', key: session.key });
       }
     }
-  }, [workspaces, state.sessions, opening.restoredIsolated]);
+  }, [workspaces, state.sessions, opening.restoredIsolated, resolvedProjectId]);
+
   const workspaceById = useMemo(
     () => new Map((workspaces ?? []).map((w) => [w.id, w])),
     [workspaces],
@@ -293,74 +383,56 @@ function Workspace({
   const preferences = usePreferences();
   const installed = useInstalled('agents');
 
-  // --- Chats ----------------------------------------------------------------------------------
-  const chatsQuery = useChats(true);
-  const chatsOffered = chatsQuery.data !== null && chatsQuery.data !== undefined;
-  const chatMap = useChatMap();
-  const chats = useMemo(() => sortedChats({ sessions: chatMap }), [chatMap]);
-  const [chatId, setChatId] = useState<string>();
-  const shownChat = chats.find((c) => c.id === chatId) ?? chats[0];
-  const createChat = useCreateChat();
-  const [chatError, setChatError] = useState<string>();
-  const openChat = (agent: OrchestratorAgent) => {
-    setChatError(undefined);
-    createChat.mutate(agent, {
-      onSuccess: (session) => {
-        setChatId(session.id);
-        setView('chat');
-      },
-      onError: (error) => setChatError(errorMessage(error)),
-    });
-  };
-  const chatAgents = (['claude', 'codex', 'agy'] as const)
-    .filter((agent) => installed === undefined || installed.get(agent))
-    .sort(
-      (a, b) => Number(b === preferences.defaultAgent) - Number(a === preferences.defaultAgent),
-    );
-  // Right after a setup in chat mode, the chosen agent's chat opens once the chats are known.
-  const firstChat = useRef(opening.firstChat);
-  const openChatRef = useRef(openChat);
-  openChatRef.current = openChat;
-  useEffect(() => {
-    const agent = firstChat.current;
-    if (!agent || !chatsQuery.isFetched) return;
-    firstChat.current = undefined;
-    if (chatsOffered) openChatRef.current(agent);
-  }, [chatsQuery.isFetched, chatsOffered]);
-
-  /** In chat mode an agent that can chat opens a chat; everything else opens a terminal. */
-  const newAgent = (kind: PaneKind) => {
-    if (preferences.workMode === 'chat' && chatsOffered && isChatAgent(kind)) openChat(kind);
-    else add(kind);
-  };
-
-  const add = (kind: PaneKind) => {
+  const add = (kind: PaneKind, projectId: string | undefined = resolvedProjectId) => {
     setAddError(undefined);
     setView('terminals');
     const label = kindMeta(kind).label;
-    if (!isolate || !changesOffered) {
-      dispatch({ type: 'open', kind, label });
+    const targetProject = projectId ? projectById.get(projectId) : activeProject;
+    const canIsolateTarget =
+      Boolean(targetProject?.isGit) && (projectId === resolvedProjectId ? gitChangesReady : true);
+    if (!isolate || !canIsolateTarget) {
+      dispatch({
+        type: 'open',
+        kind,
+        label,
+        ...(projectId ? { projectId } : {}),
+      });
       return;
     }
-    // Each isolated session gets a fresh worktree on its own branch before its terminal starts.
-    createWorkspace.mutate(label, {
-      onSuccess: (workspace) => dispatch({ type: 'open', kind, label, workspace: workspace.id }),
-      onError: (error) => setAddError(errorMessage(error)),
-    });
+    createWorkspace.mutate(
+      { label, ...(projectId ? { projectId } : {}) },
+      {
+        onSuccess: (workspace) =>
+          dispatch({
+            type: 'open',
+            kind,
+            label,
+            ...(projectId ? { projectId } : {}),
+            workspace: workspace.id,
+          }),
+        onError: (error) => setAddError(errorMessage(error)),
+      },
+    );
   };
-  /** A split opens a shell beside the pane, in the same folder (its worktree, when isolated). */
+
+  /** A split opens a shell beside the pane, in the same folder (and worktree, if isolated). */
   const split = (near: number, direction: SplitDirection) => {
     const source = state.sessions.find((s) => s.key === near);
     dispatch({
       type: 'open',
       kind: 'shell',
       label: kindMeta('shell').label,
+      ...(source?.projectId ? { projectId: source.projectId } : {}),
       workspace: source?.workspace,
       split: { near, direction },
     });
   };
   const select = (key: number) => {
     setView('terminals');
+    const session = state.sessions.find((s) => s.key === key);
+    if (session?.projectId && session.projectId !== activeProjectId) {
+      handleSelectProject(session.projectId);
+    }
     dispatch({ type: 'focus', key });
   };
 
@@ -369,7 +441,7 @@ function Workspace({
     else writers.current.delete(key);
   }, []);
 
-  // --- Attention: a pane that finished or asked for the person while they looked elsewhere ----
+  // --- Attention: exact notifications only when a user-submitted task genuinely finishes ------
   const [attention, setAttention] = useState<ReadonlySet<number>>(() => new Set());
   const latest = useRef({ state, view });
   latest.current = { state, view };
@@ -393,16 +465,34 @@ function Workspace({
       target: { kind: 'pane', key },
     });
   }, []);
-  // Looking at a pane is reading what it had to say.
+
   useEffect(() => {
     const key = state.focused;
-    if (view !== 'terminals' || key === undefined || !attention.has(key)) return;
+    if (!document.hasFocus() || view !== 'terminals' || key === undefined || !attention.has(key)) {
+      return;
+    }
     setAttention((current) => {
       const next = new Set(current);
       next.delete(key);
       return next;
     });
   }, [state.focused, view, attention]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      const { state: now, view: shown } = latest.current;
+      const key = now.focused;
+      if (shown !== 'terminals' || key === undefined) return;
+      setAttention((current) => {
+        if (!current.has(key)) return current;
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const onLive = useCallback((key: number, live: boolean) => {
     setLiveKeys((current) => {
@@ -414,12 +504,11 @@ function Workspace({
     });
   }, []);
 
-  // --- Orchestrator -----------------------------------------------------------------------------
-  // Offered only when the gateway has one and an agent CLI is installed.
+  // --- Orchestrator ---------------------------------------------------------------------------
   const agentsQuery = useOrchestratorAgents();
   const availability = agentsQuery.data ?? null;
   const offered = orchestratorOffered(availability);
-  useOrchestratorRuns(offered);
+  useOrchestratorRuns(offered, resolvedProjectId);
   const runMap = useOrchestratorRunMap();
   const runs = useMemo(() => sortedRuns({ runs: runMap }), [runMap]);
   const start = useStartOrchestratorRun();
@@ -429,33 +518,49 @@ function Workspace({
   const selection = chosenAgents ?? availableAgents(availability);
   const [planner, setPlanner] = useState<OrchestratorAgent>();
   const [access, setAccess] = useState<OrchestratorAccess>(opening.access);
+  const [workspaceMode, setWorkspaceMode] = useState<OrchestratorRequestedMode>(
+    opening.workspaceMode,
+  );
+  const [runProjectId, setRunProjectId] = useState<string | undefined>(resolvedProjectId);
+  const effectiveRunProjectId =
+    runProjectId && projectById.has(runProjectId) ? runProjectId : resolvedProjectId;
+  const effectiveRunProject = effectiveRunProjectId
+    ? projectById.get(effectiveRunProjectId)
+    : activeProject;
 
-  // The app keeps the sessions, the layout and both preferences for the next launch. Only names
-  // and layout are saved, never what runs in a terminal.
+  useEffect(() => {
+    if (!runProjectId || !projectById.has(runProjectId)) {
+      setRunProjectId(resolvedProjectId);
+    }
+  }, [resolvedProjectId, runProjectId, projectById]);
+
+  // Persist open sessions, split layout and orchestrator preferences across launches.
   useEffect(() => {
     const store = workspaceBridge();
     if (!store) return;
-    const saved = savedWorkspace(state, { sidebar: sidebar === 'on', access });
+    const saved = savedWorkspace(state, {
+      sidebar: sidebar === 'on',
+      access,
+      workspaceMode,
+    });
     const timer = window.setTimeout(() => {
-      store.save(saved).catch(() => {
-        /* Not saved: the next launch opens with a shell, nothing else is lost. */
-      });
+      store.save(saved).catch(() => undefined);
     }, SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [state, sidebar, access]);
+  }, [state, sidebar, access, workspaceMode]);
+
   const [runId, setRunId] = useState<string>();
   const [startError, setStartError] = useState<string>();
   const shownRun = runs.find((r) => r.id === runId) ?? runs[0];
   const busyRun = runs.find(isActiveRun);
   const installedLeads = availableAgents(availability);
-  // The default agent leads when it can; otherwise the first agent the orchestrator can drive.
   const lead =
     planner ??
     (installedLeads.includes(preferences.defaultAgent as OrchestratorAgent)
       ? (preferences.defaultAgent as OrchestratorAgent)
       : installedLeads[0]);
 
-  // A run that ends while the person looks elsewhere is worth a notification.
+  // Notify when an orchestrator run finishes while looking elsewhere.
   const runStatus = useRef(new Map<string, boolean>());
   const shownRunId = shownRun?.id;
   useEffect(() => {
@@ -476,39 +581,18 @@ function Workspace({
     }
   }, [runs, view, shownRunId]);
 
-  // An answer that arrives while the person looks elsewhere is worth a notification too.
-  const chatStatus = useRef(new Map<string, boolean>());
-  const shownChatId = shownChat?.id;
-  useEffect(() => {
-    for (const chat of chats) {
-      const was = chatStatus.current.get(chat.id);
-      const now = isChatBusy(chat);
-      chatStatus.current.set(chat.id, now);
-      if (was !== true || now) continue;
-      if (document.hasFocus() && view === 'chat' && shownChatId === chat.id) continue;
-      const turn = chat.turns.at(-1);
-      const label = kindMeta(chat.agent).label;
-      notifyUser(`chat:${chat.id}`, {
-        title: turn?.status === 'failed' ? `${label} stopped` : `${label} answered`,
-        body: chat.title,
-        target: { kind: 'chat', id: chat.id },
-      });
-    }
-  }, [chats, view, shownChatId]);
-
-  // A click on a notification brings up what it was about.
   useEffect(
     () =>
       onNotificationClick((target) => {
         if (target.kind === 'pane') {
+          const session = latest.current.state.sessions.find((s) => s.key === target.key);
+          if (session?.projectId) {
+            setActiveProjectId(session.projectId);
+            void projectsBridge()?.select(session.projectId);
+          }
           setView('terminals');
           dispatch({ type: 'focus', key: target.key });
-        } else {
-          if (target.kind === 'chat') {
-            setChatId(target.id);
-            setView('chat');
-            return;
-          }
+        } else if (target.kind === 'run') {
           setRunId(target.id);
           setView('run');
         }
@@ -516,21 +600,30 @@ function Workspace({
     [],
   );
 
+  const runTargetGitReady =
+    Boolean(effectiveRunProject?.isGit) &&
+    (effectiveRunProjectId === resolvedProjectId ? gitChangesReady : true);
+
   const orchestrate = () => {
-    const input = startRequest(message, selection, availability, lead, access);
+    // Non-git folders always run in direct/auto mode so the user never sees git errors.
+    const requestedMode: OrchestratorRequestedMode = runTargetGitReady ? workspaceMode : 'auto';
+    const input = startRequest(message, selection, availability, lead, access, requestedMode);
     if (!input || start.isPending) return;
     setStartError(undefined);
-    start.mutate(input, {
-      onSuccess: (run) => {
-        setMessage('');
-        setRunId(run.id);
-        setView('run');
+    start.mutate(
+      { ...input, ...(effectiveRunProjectId ? { projectId: effectiveRunProjectId } : {}) },
+      {
+        onSuccess: (run) => {
+          setMessage('');
+          setRunId(run.id);
+          setView('run');
+        },
+        onError: (error) => setStartError(errorMessage(error)),
       },
-      onError: (error) => setStartError(errorMessage(error)),
-    });
+    );
   };
 
-  // --- Sending to panes -------------------------------------------------------------------------
+  // --- Sending to panes -----------------------------------------------------------------------
   const [target, setTarget] = useState<Target>('agents');
   const agentSessions = state.sessions.filter((s) => s.kind !== 'shell');
   const focusedSession = state.sessions.find((s) => s.key === state.focused);
@@ -542,21 +635,21 @@ function Workspace({
         : state.sessions;
   const broadcast = () => {
     const text = message.trim();
-    if (!text) return;
+    if (!text || recipients.length === 0) return;
     for (const session of recipients) {
       const write = writers.current.get(session.key);
       if (!write) continue;
       write(text);
-      // Agent TUIs treat text and Enter in one chunk as a paste, which would not submit it.
       setTimeout(() => write('\r'), 60);
     }
     setMessage('');
   };
   const send = () => (mode === 'orchestrate' ? orchestrate() : broadcast());
 
-  // --- Keyboard ---------------------------------------------------------------------------------
+  // --- Keyboard shortcuts ---------------------------------------------------------------------
   const shortcut = useRef<(event: KeyboardEvent) => void>(() => {});
   shortcut.current = (event) => {
+    if (settingsOpen) return;
     const action = workspaceAction(event);
     if (!action) return;
     if (action === 'sidebar') {
@@ -566,7 +659,7 @@ function Workspace({
     }
     if (action === 'new-agent') {
       event.preventDefault();
-      newAgent(preferences.defaultAgent);
+      add(preferences.defaultAgent, resolvedProjectId);
       return;
     }
     const key = state.focused;
@@ -581,12 +674,11 @@ function Workspace({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => shortcut.current(event);
-    // Capture: the terminal's own key handling must not see these first.
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [active]);
 
-  // --- Rendering --------------------------------------------------------------------------------
+  // --- Rendering ------------------------------------------------------------------------------
   const rects = useMemo(() => paneRects(state.layout), [state.layout]);
   const lines = useMemo(() => dividers(state.layout), [state.layout]);
   const terminals = view === 'terminals';
@@ -596,6 +688,7 @@ function Workspace({
     key: s.key,
     kind: s.kind,
     name: s.name,
+    projectId: s.projectId,
     minimized: s.minimized,
     live: liveKeys.has(s.key),
     attention: attention.has(s.key),
@@ -605,13 +698,17 @@ function Workspace({
   }));
   const changesCount = changedFileCount(workspaces);
   const rows = Math.min(6, Math.max(1, message.split('\n').length));
+  const multiFolder = projects.length > 1;
 
   return (
-    <div id="terminal-workspace" className="flex h-full">
+    <div id="terminal-workspace" className="flex h-full bg-[var(--ws-frame)]">
       {sidebar === 'on' && (
         <SessionSidebar
-          projectName={project}
-          onChooseProject={pickProject}
+          projects={projects}
+          activeProjectId={resolvedProjectId}
+          onAddProject={projectsBridge() ? () => void handleAddProject() : undefined}
+          onSelectProject={handleSelectProject}
+          onRemoveProject={(id) => void handleRemoveProject(id)}
           sessions={sidebarSessions}
           focused={state.focused}
           showingRun={!terminals}
@@ -624,7 +721,7 @@ function Workspace({
           }}
           onCloseSession={(key) => dispatch({ type: 'close', key })}
           onAdd={add}
-          isolateOffered={changesOffered}
+          isolateOffered={gitChangesReady}
           isolate={isolate}
           onIsolate={setIsolate}
           creating={createWorkspace.isPending}
@@ -636,95 +733,72 @@ function Workspace({
             setRunId(id);
             setView('run');
           }}
-          onNewRun={() => {
+          onNewRun={(projectId) => {
+            if (projectId) setRunProjectId(projectId);
             setChosenMode('orchestrate');
+            setComposerOpen(true);
             setView('run');
-            composer.current?.focus();
+            setTimeout(() => composer.current?.focus(), 20);
           }}
-          chatsOffered={chatsOffered}
-          chats={chats}
-          chatId={shownChat?.id}
-          showingChat={view === 'chat'}
-          chatAgents={[...chatAgents]}
-          creatingChat={createChat.isPending}
-          onSelectChat={(id) => {
-            setChatId(id);
-            setView('chat');
-          }}
-          onNewChat={openChat}
-          changesOffered={changesOffered || changesQuery.isError}
+          changesOffered={
+            Boolean(activeProject?.isGit) && (gitChangesReady || changesQuery.isError)
+          }
           changesCount={changesCount}
           onShowChanges={() => (changesOpen ? setChangesOpen(false) : showChanges())}
+          onOpenSettings={() => setSettingsOpen(true)}
           onCollapse={() => setSidebar('off')}
           installed={installed}
           defaultAgent={preferences.defaultAgent}
           yolo={preferences.yolo}
-          onNewDefault={() => newAgent(preferences.defaultAgent)}
-          defaultIsChat={
-            preferences.workMode === 'chat' && chatsOffered && isChatAgent(preferences.defaultAgent)
-          }
         />
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-10 shrink-0 items-center gap-2 border-b border-zinc-800 px-2 font-mono text-[11px]">
+      <div className="flex min-w-0 flex-1 flex-col bg-[var(--ws-canvas)]">
+        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--ws-border)] bg-[var(--ws-frame)] px-3 font-sans text-[12px]">
           {sidebar === 'off' && (
             <button
               type="button"
               aria-label="Show the sidebar"
               title="Show the sidebar (Ctrl+Shift+B)"
               onClick={() => setSidebar('on')}
-              className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-100"
+              className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
             >
               <PanelLeftOpen aria-hidden className="size-3.5" />
             </button>
           )}
-          <fieldset className="flex items-center rounded border border-zinc-800 p-0.5">
+          <fieldset className="flex items-center rounded-lg border border-[var(--ws-border)] bg-[var(--ws-surface)] p-0.5">
             <legend className="sr-only">View</legend>
             <button
               type="button"
               aria-pressed={terminals}
               onClick={() => setView('terminals')}
               className={cn(
-                'flex h-6 items-center gap-1.5 rounded-sm px-2',
-                terminals ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200',
+                'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors',
+                terminals
+                  ? 'bg-[var(--ws-elevated)] text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-200',
               )}
             >
+              <TerminalSquare aria-hidden className="size-3.5" />
               Terminals
-              <span className="tabular-nums text-zinc-500">{state.sessions.length}</span>
+              <span className="font-mono text-[10px] tabular-nums text-zinc-500">
+                {state.sessions.length}
+              </span>
             </button>
-            {chatsOffered && (
-              <button
-                type="button"
-                aria-pressed={view === 'chat'}
-                onClick={() => setView('chat')}
-                title="Talk to an agent and see its edits as diffs"
-                className={cn(
-                  'flex h-6 items-center gap-1.5 rounded-sm px-2',
-                  view === 'chat'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-500 hover:text-zinc-200',
-                )}
-              >
-                Chats
-                {chats.some(isChatBusy) && (
-                  <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-white" />
-                )}
-              </button>
-            )}
             {offered && (
               <button
                 type="button"
                 aria-pressed={view === 'run'}
                 onClick={() => setView('run')}
-                title="What the orchestrator and each of its agents are doing"
+                title="Orchestrate multiple agents on one objective"
                 className={cn(
-                  'flex h-6 items-center gap-1.5 rounded-sm px-2',
+                  'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors',
                   view === 'run'
-                    ? 'bg-zinc-800 text-zinc-100'
+                    ? 'bg-[var(--ws-elevated)] text-zinc-100'
                     : 'text-zinc-500 hover:text-zinc-200',
                 )}
               >
+                <Sparkles aria-hidden className="size-3.5" />
                 Orchestrator
                 {busyRun && (
                   <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-white" />
@@ -732,13 +806,14 @@ function Workspace({
               </button>
             )}
           </fieldset>
+
           {terminals && state.zoomed !== undefined && (
             <button
               type="button"
               onClick={() =>
                 state.zoomed !== undefined && dispatch({ type: 'zoom', key: state.zoomed })
               }
-              className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:border-zinc-500 hover:text-white"
+              className="rounded-md border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-[var(--ws-elevated)]"
             >
               Zoomed · show all {state.sessions.filter((s) => !s.minimized).length}
             </button>
@@ -747,40 +822,54 @@ function Workspace({
             <button
               type="button"
               onClick={() => setRunId(busyRun.id)}
-              className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:border-zinc-500 hover:text-white"
+              className="rounded-md border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-[var(--ws-elevated)]"
             >
-              Another run is in progress · show it
+              Another run is active · view it
             </button>
           )}
-          <span className="ml-auto flex items-center gap-1 text-zinc-500">
+
+          <span className="ml-auto flex items-center gap-1 text-zinc-400">
             {terminals && state.zoomed === undefined && shownCount > 1 && (
               <button
                 type="button"
                 aria-label="Even out the panes"
                 title="Even out the panes"
                 onClick={() => dispatch({ type: 'balance' })}
-                className="rounded p-1 hover:bg-zinc-900 hover:text-zinc-100"
+                className="rounded-md p-1.5 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
               >
                 <Columns3 aria-hidden className="size-3.5" />
               </button>
             )}
-            {(changesOffered || changesQuery.isError) && (
+            {Boolean(activeProject?.isGit) && (gitChangesReady || changesQuery.isError) && (
               <button
                 type="button"
                 aria-label={changesOpen ? 'Hide changes' : 'Review changes'}
                 aria-expanded={changesOpen}
                 aria-controls="changes-panel"
-                title="Review changes, commit, push and open a pull request"
+                title="Review git changes, commit, push and open a pull request"
                 onClick={() => (changesOpen ? setChangesOpen(false) : showChanges())}
                 className={cn(
-                  'flex h-6 items-center gap-1 rounded px-1.5 hover:bg-zinc-900 hover:text-zinc-100',
-                  changesOpen && 'text-zinc-200',
+                  'flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100',
+                  changesOpen && 'bg-[var(--ws-elevated)] text-zinc-100',
                 )}
               >
                 <GitCompareArrows aria-hidden className="size-3.5" />
-                {changesCount > 0 && <span className="tabular-nums">{changesCount}</span>}
+                {changesCount > 0 && <span className="font-mono tabular-nums">{changesCount}</span>}
               </button>
             )}
+            <button
+              type="button"
+              aria-label={composerOpen ? 'Collapse command bar' : 'Show command bar'}
+              title={composerOpen ? 'Hide bottom composer' : 'Show orchestrator & prompt bar'}
+              onClick={() => setComposerOpen((v) => !v)}
+              className="rounded-md p-1.5 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100"
+            >
+              {composerOpen ? (
+                <ChevronDown aria-hidden className="size-3.5" />
+              ) : (
+                <ChevronUp aria-hidden className="size-3.5" />
+              )}
+            </button>
           </span>
         </header>
 
@@ -789,7 +878,7 @@ function Workspace({
             {/* The terminals stay mounted behind the orchestrator view: hiding must not kill them. */}
             <div
               ref={area}
-              className={cn('absolute inset-0.5', !terminals && 'invisible')}
+              className={cn('absolute inset-1.5', !terminals && 'invisible')}
               aria-hidden={!terminals}
             >
               {state.sessions.map((session) => {
@@ -798,10 +887,16 @@ function Workspace({
                   state.zoomed === session.key
                     ? { left: 0, top: 0, width: 1, height: 1 }
                     : rects.get(session.key);
+                const paneFolder =
+                  multiFolder && session.projectId
+                    ? projectById.get(session.projectId)?.name
+                    : multiFolder
+                      ? activeProject?.name
+                      : undefined;
                 return (
                   <div
                     key={session.key}
-                    className={cn('absolute p-0.5', (!shown || !rect) && 'hidden')}
+                    className={cn('absolute p-1', (!shown || !rect) && 'hidden')}
                     style={
                       rect
                         ? {
@@ -819,6 +914,7 @@ function Workspace({
                       visible={active && terminals && shown}
                       focused={session.key === state.focused}
                       zoomed={state.zoomed === session.key}
+                      folderName={paneFolder}
                       workspace={
                         session.workspace ? workspaceById.get(session.workspace) : undefined
                       }
@@ -831,7 +927,12 @@ function Workspace({
                       onWriter={onWriter}
                       onLive={onLive}
                       onAttention={onAttention}
-                      onShowChanges={() => showChanges(session.workspace)}
+                      onShowChanges={() => {
+                        if (session.projectId && session.projectId !== resolvedProjectId) {
+                          handleSelectProject(session.projectId);
+                        }
+                        showChanges(session.workspace);
+                      }}
                     />
                   </div>
                 );
@@ -851,7 +952,7 @@ function Workspace({
                 <EmptyTerminals
                   minimized={state.sessions.length}
                   installed={installed}
-                  onAdd={add}
+                  onAdd={(kind) => add(kind, resolvedProjectId)}
                   onRestoreAll={() => {
                     for (const session of state.sessions) {
                       dispatch({ type: 'restore', key: session.key });
@@ -860,33 +961,22 @@ function Workspace({
                 />
               )}
             </div>
-            {view === 'chat' && (
-              <div className="absolute inset-0">
-                {shownChat ? (
-                  <ChatView
-                    key={shownChat.id}
-                    session={shownChat}
-                    defaultAccess={preferences.yolo ? 'full' : 'edit'}
-                    onOpenTerminals={() => setView('terminals')}
-                    onRemoved={() => setChatId(undefined)}
-                  />
-                ) : (
-                  <EmptyChats
-                    agents={[...chatAgents]}
-                    creating={createChat.isPending}
-                    error={chatError}
-                    onNew={openChat}
-                  />
-                )}
-              </div>
-            )}
+
             {view === 'run' && (
               <div className="absolute inset-0">
                 {shownRun ? (
                   <RunThread
                     key={shownRun.id}
                     run={shownRun}
+                    folderName={
+                      shownRun.projectId
+                        ? projectById.get(shownRun.projectId)?.name
+                        : activeProject?.name
+                    }
                     onOpenTerminals={() => setView('terminals')}
+                    onOpenAgentTerminal={(agent, projectId) =>
+                      add(agent, projectId ?? resolvedProjectId)
+                    }
                   />
                 ) : (
                   <EmptyOrchestrator />
@@ -894,128 +984,157 @@ function Workspace({
               </div>
             )}
           </div>
-          {changesOpen && (changesOffered || changesQuery.isError) && (
-            <ChangesPanel
-              workspaces={workspaces}
-              error={changesQuery.isError ? errorMessage(changesQuery.error) : undefined}
-              selectedId={changesId}
-              onSelect={setChangesId}
-              onClose={() => setChangesOpen(false)}
-              agents={availableAgents(availability)}
-            />
-          )}
+          {changesOpen &&
+            Boolean(activeProject?.isGit) &&
+            (gitChangesReady || changesQuery.isError) && (
+              <ChangesPanel
+                workspaces={workspaces}
+                error={changesQuery.isError ? errorMessage(changesQuery.error) : undefined}
+                selectedId={changesId}
+                onSelect={setChangesId}
+                onClose={() => setChangesOpen(false)}
+                agents={availableAgents(availability)}
+                projectId={resolvedProjectId}
+              />
+            )}
         </div>
 
-        <form
-          hidden={view === 'chat'}
-          onSubmit={(event) => {
-            event.preventDefault();
-            send();
-          }}
-          className="shrink-0 border-t border-zinc-800 p-2"
-        >
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950 focus-within:border-zinc-600">
-            <div className="flex items-start gap-2 px-3 pt-2">
-              <span aria-hidden className="pt-0.5 font-mono text-xs text-zinc-500">
-                ›
-              </span>
-              {/* One field for both modes, so switching never drops focus or the text typed so far. */}
-              <textarea
-                ref={composer}
-                rows={rows}
-                aria-label={
-                  mode === 'orchestrate'
-                    ? 'Objective for the orchestrator'
-                    : 'Message for the agent panes'
-                }
-                aria-describedby={startError ? 'composer-error' : undefined}
-                value={message}
-                onChange={(event) => {
-                  setMessage(event.target.value);
-                  setStartError(undefined);
-                }}
-                onKeyDown={(event) => {
-                  // Enter sends; Shift+Enter is a new line. Not while an IME is composing.
-                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
-                    return;
-                  event.preventDefault();
-                  send();
-                }}
-                placeholder={
-                  mode === 'orchestrate'
-                    ? start.isPending
-                      ? 'Starting the run…'
-                      : 'Describe an objective. DaveCode plans it and splits it across your agents; you watch each one work.'
-                    : recipients.length === 0
-                      ? 'Open a session first'
-                      : target === 'focused' && focusedSession
-                        ? `Send to ${focusedSession.name}`
-                        : agentSessions.length > 1
-                          ? `Send to all ${agentSessions.length} agents`
-                          : `Send to ${recipients[0]?.name ?? 'the pane'}`
-                }
-                className="min-w-0 flex-1 resize-none bg-transparent font-mono text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-2 px-2 py-1.5">
-              {offered && <ModeSwitch mode={mode} onChange={setChosenMode} />}
-              {mode === 'orchestrate' && availability && (
-                <>
-                  <PlannerPicker
-                    installed={availableAgents(availability)}
-                    planner={lead}
-                    onChange={setPlanner}
-                  />
-                  <AgentChips
-                    agents={availability}
-                    selection={selection}
-                    onToggle={(agent) => setChosenAgents(toggleAgent(selection, agent))}
-                  />
-                  <AccessToggle access={access} onChange={setAccess} />
-                </>
-              )}
-              {mode === 'broadcast' && (
-                <label className="flex items-center gap-1 font-mono text-[11px] text-zinc-500">
-                  to
-                  <select
-                    aria-label="Who receives the message"
-                    value={target}
-                    onChange={(event) => setTarget(event.target.value as Target)}
-                    className="h-6 max-w-48 rounded border border-zinc-800 bg-black px-1 font-mono text-[11px] text-zinc-200 outline-none hover:border-zinc-600 focus:border-zinc-500"
+        {composerOpen && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              send();
+            }}
+            className="shrink-0 border-t border-[var(--ws-border)] bg-[var(--ws-frame)] p-2.5"
+          >
+            <div className="mx-auto max-w-[1440px] rounded-xl border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] transition-colors focus-within:border-zinc-500">
+              <div className="flex items-start gap-2.5 px-3.5 pt-2.5">
+                <span aria-hidden className="pt-0.5 font-mono text-xs text-zinc-500">
+                  ›
+                </span>
+                <textarea
+                  ref={composer}
+                  rows={rows}
+                  aria-label={
+                    mode === 'orchestrate'
+                      ? 'Objective for the orchestrator'
+                      : 'Message for the agent panes'
+                  }
+                  aria-describedby={startError ? 'composer-error' : undefined}
+                  value={message}
+                  onChange={(event) => {
+                    setMessage(event.target.value);
+                    setStartError(undefined);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
+                      return;
+                    event.preventDefault();
+                    send();
+                  }}
+                  placeholder={
+                    mode === 'orchestrate'
+                      ? start.isPending
+                        ? 'Starting run…'
+                        : 'Describe what you want to build — DaveCode picks the right agents and runs directly in your folder.'
+                      : recipients.length === 0
+                        ? 'Open a session first'
+                        : target === 'focused' && focusedSession
+                          ? `Send to ${focusedSession.name}`
+                          : agentSessions.length > 1
+                            ? `Send to all ${agentSessions.length} agents`
+                            : `Send to ${recipients[0]?.name ?? 'the pane'}`
+                  }
+                  className="min-w-0 flex-1 resize-none bg-transparent font-sans text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 px-2.5 py-2">
+                {offered && <ModeSwitch mode={mode} onChange={setChosenMode} />}
+                {mode === 'orchestrate' && multiFolder && (
+                  <label className="flex h-6 items-center gap-1 rounded-md border border-[var(--ws-border)] bg-[var(--ws-frame)] px-2 text-[11px] text-zinc-300">
+                    <Folder aria-hidden className="size-3 text-zinc-500" />
+                    <select
+                      aria-label="Target folder"
+                      value={effectiveRunProjectId ?? ''}
+                      onChange={(event) => setRunProjectId(event.target.value)}
+                      className="bg-transparent text-[11px] text-zinc-200 outline-none"
+                    >
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id} className="bg-zinc-900">
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {mode === 'orchestrate' && availability && (
+                  <>
+                    <AgentRoutingMenu
+                      agents={availability}
+                      selection={selection}
+                      planner={planner}
+                      onToggle={(agent) => setChosenAgents(toggleAgent(selection, agent))}
+                      onSelectAll={() => setChosenAgents(undefined)}
+                      onPlannerChange={setPlanner}
+                    />
+                    <WorkspaceModePill
+                      gitReady={runTargetGitReady}
+                      mode={workspaceMode}
+                      onChange={setWorkspaceMode}
+                    />
+                    <AccessToggle access={access} onChange={setAccess} />
+                  </>
+                )}
+                {mode === 'broadcast' && (
+                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    to
+                    <select
+                      aria-label="Who receives the message"
+                      value={target}
+                      onChange={(event) => setTarget(event.target.value as Target)}
+                      className="h-6 max-w-48 rounded-md border border-[var(--ws-border)] bg-[var(--ws-frame)] px-1.5 text-[11px] text-zinc-200 outline-none"
+                    >
+                      <option value="agents">
+                        {agentSessions.length > 0
+                          ? `all agents (${agentSessions.length})`
+                          : `every pane (${state.sessions.length})`}
+                      </option>
+                      {focusedSession && <option value="focused">{focusedSession.name}</option>}
+                    </select>
+                  </label>
+                )}
+                {startError && (
+                  <p
+                    id="composer-error"
+                    role="alert"
+                    title={startError}
+                    className="min-w-0 flex-1 truncate text-[11px] text-red-400"
                   >
-                    <option value="agents">
-                      {agentSessions.length > 0
-                        ? `all agents (${agentSessions.length})`
-                        : `every pane (${state.sessions.length})`}
-                    </option>
-                    {focusedSession && <option value="focused">{focusedSession.name}</option>}
-                  </select>
-                </label>
-              )}
-              {startError && (
-                <p
-                  id="composer-error"
-                  role="alert"
-                  title={startError}
-                  className="min-w-0 flex-1 truncate font-mono text-[11px] text-red-400"
+                    {startError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    !message.trim() ||
+                    start.isPending ||
+                    (mode === 'orchestrate' && selection.length === 0) ||
+                    (mode === 'broadcast' && recipients.length === 0)
+                  }
+                  aria-label={mode === 'orchestrate' ? 'Start the run' : 'Send'}
+                  title="Enter to send, Shift+Enter for a new line"
+                  className="ml-auto flex h-7 items-center gap-1.5 rounded-md bg-zinc-100 px-3 text-[11.5px] font-medium text-black transition-colors hover:bg-white disabled:bg-[var(--ws-elevated)] disabled:text-zinc-500"
                 >
-                  {startError}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={!message.trim() || start.isPending}
-                aria-label={mode === 'orchestrate' ? 'Start the run' : 'Send'}
-                title="Enter to send, Shift+Enter for a new line"
-                className="ml-auto flex h-6 items-center gap-1.5 rounded border border-zinc-500 bg-zinc-100 px-2 font-mono text-[11px] text-black hover:bg-white disabled:border-zinc-800 disabled:bg-transparent disabled:text-zinc-600"
-              >
-                <SendHorizontal aria-hidden className="size-3" />
-                {mode === 'orchestrate' ? 'Run' : 'Send'}
-              </button>
+                  <SendHorizontal aria-hidden className="size-3" />
+                  {mode === 'orchestrate' ? 'Run' : 'Send'}
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
+          </form>
+        )}
       </div>
+
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }
@@ -1026,29 +1145,28 @@ function EmptyTerminals({
   onAdd,
   onRestoreAll,
 }: {
-  /** Sessions that still run, off the grid. */
   minimized: number;
   installed: Map<string, boolean> | undefined;
   onAdd: (kind: PaneKind) => void;
   onRestoreAll: () => void;
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 font-mono text-xs text-zinc-500">
-      <p>
+    <div className="flex h-full flex-col items-center justify-center gap-4 font-sans text-xs text-zinc-400">
+      <p className="text-sm text-zinc-300">
         {minimized > 0
           ? `${minimized === 1 ? '1 session is' : `${minimized} sessions are`} minimized and still running.`
-          : 'No session is open.'}
+          : 'Open an agent or terminal to get started.'}
       </p>
       {minimized > 0 && (
         <button
           type="button"
           onClick={onRestoreAll}
-          className="rounded border border-zinc-600 px-3 py-1 text-zinc-200 hover:border-zinc-400 hover:text-white"
+          className="rounded-lg border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] px-3.5 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-[var(--ws-elevated)]"
         >
-          Bring {minimized === 1 ? 'it' : 'them'} back
+          Restore {minimized === 1 ? 'session' : 'all sessions'}
         </button>
       )}
-      <div className="flex flex-wrap justify-center gap-1">
+      <div className="flex flex-wrap justify-center gap-1.5">
         {KINDS.filter(
           (k) => k.kind === 'shell' || installed === undefined || installed.get(k.kind),
         ).map(({ kind, label, accent }) => (
@@ -1056,9 +1174,9 @@ function EmptyTerminals({
             key={kind}
             type="button"
             onClick={() => onAdd(kind)}
-            className="flex h-7 items-center gap-1.5 rounded border border-zinc-800 px-2 text-zinc-300 hover:border-zinc-600 hover:text-white"
+            className="flex h-8 items-center gap-2 rounded-lg border border-[var(--ws-border)] bg-[var(--ws-surface)] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-[var(--ws-border-strong)] hover:bg-[var(--ws-elevated)]"
           >
-            <Plus aria-hidden className="size-3" style={{ color: accent }} />
+            <Plus aria-hidden className="size-3.5" style={{ color: accent }} />
             {label}
           </button>
         ))}
@@ -1069,67 +1187,19 @@ function EmptyTerminals({
 
 function EmptyOrchestrator() {
   return (
-    <div className="flex h-full items-center justify-center p-6 font-mono text-xs text-zinc-500">
+    <div className="flex h-full items-center justify-center bg-[var(--ws-canvas)] p-6 font-sans text-xs text-zinc-400">
       <div className="max-w-md space-y-3 leading-relaxed">
-        <p className="text-zinc-200">One objective, several agents, nothing hidden.</p>
-        <p>
-          Type an objective below. The lead agent splits it into tasks, each task runs in its own
-          git worktree, and every agent gets a live card here showing what it reads, edits and runs.
+        <p className="text-base font-medium tracking-tight text-zinc-100">
+          One objective. DaveCode picks the right agents.
         </p>
         <p>
-          The results land on a <code className="text-zinc-300">davecode/run-…</code> branch. Your
-          files change only when you press Apply.
+          Describe what you want to create below. DaveCode decides whether one agent or a team of
+          Claude Code, Codex, and Antigravity fits best, and streams every step live.
         </p>
-      </div>
-    </div>
-  );
-}
-
-function EmptyChats({
-  agents,
-  creating,
-  error,
-  onNew,
-}: {
-  agents: OrchestratorAgent[];
-  creating: boolean;
-  error: string | undefined;
-  onNew: (agent: OrchestratorAgent) => void;
-}) {
-  return (
-    <div className="flex h-full items-center justify-center p-6 font-mono text-xs text-zinc-500">
-      <div className="max-w-md space-y-4 text-center leading-relaxed">
-        <p className="text-sm text-zinc-200">Talk to an agent, see every edit.</p>
-        <p>
-          A chat runs the agent in this project with its own login. Each answer shows what it read,
-          ran and edited, and the diff of every file it changed.
+        <p className="text-zinc-500">
+          Works in any folder — no git setup needed. When a folder uses Git, switch between Local
+          and isolated Worktree right from the bar below.
         </p>
-        {agents.length === 0 ? (
-          <p>Install Claude Code, Codex or Antigravity to chat with it.</p>
-        ) : (
-          <div className="flex flex-wrap justify-center gap-2">
-            {agents.map((agent) => {
-              const meta = kindMeta(agent);
-              return (
-                <button
-                  key={agent}
-                  type="button"
-                  disabled={creating}
-                  onClick={() => onNew(agent)}
-                  className="flex h-8 items-center gap-2 rounded border border-zinc-800 px-3 text-zinc-200 hover:border-zinc-600 disabled:opacity-50"
-                >
-                  <Plus aria-hidden className="size-3" style={{ color: meta.accent }} />
-                  Chat with {meta.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {error && (
-          <p role="alert" className="text-red-400">
-            {error}
-          </p>
-        )}
       </div>
     </div>
   );

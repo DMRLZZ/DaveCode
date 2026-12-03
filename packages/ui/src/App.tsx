@@ -13,7 +13,7 @@ import { useMediaQuery } from './lib/hooks';
 import type { PageId } from './lib/nav';
 import { pageForPath } from './lib/nav';
 import { useHealth } from './lib/queries';
-import { navigate, useLocation } from './lib/router';
+import { useLocation } from './lib/router';
 import { applyTheme, updateSettings, useSettings } from './lib/settings';
 import { useGlobalShortcuts } from './lib/shortcuts';
 import { NARROW_QUERY, toggleSidebar, ui, useUi } from './lib/ui-state';
@@ -55,26 +55,53 @@ export function App() {
   const { sidebarOverlay } = useUi();
   const overlay = narrow && sidebarOverlay;
   const collapsed = narrow ? !sidebarOverlay : settings.sidebarCollapsed;
+  const desktop = Boolean(terminalBridge());
   const mainRef = useRef<HTMLElement>(null);
   const health = useHealth();
-  useGlobalShortcuts();
+  useGlobalShortcuts(!desktop);
 
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
 
-  // The desktop app opens on its terminals, also right after signing in.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: decided once, on startup
+  // Block mouse Back / Forward buttons (buttons 3 & 4) so accidental clicks never leave the app.
   useEffect(() => {
-    if (terminalBridge() && path === '/') navigate('/terminal', { replace: true });
+    const blockHistoryButtons = (event: MouseEvent) => {
+      if (event.button === 3 || event.button === 4) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('mousedown', blockHistoryButtons, true);
+    window.addEventListener('mouseup', blockHistoryButtons, true);
+    window.addEventListener('auxclick', blockHistoryButtons, true);
+    return () => {
+      window.removeEventListener('mousedown', blockHistoryButtons, true);
+      window.removeEventListener('mouseup', blockHistoryButtons, true);
+      window.removeEventListener('auxclick', blockHistoryButtons, true);
+    };
   }, []);
 
   // Move focus to the main region on navigation so screen readers announce the new page.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs on route change only
   useEffect(() => {
+    if (terminalBridge()) {
+      document.title = 'DaveCode';
+      return;
+    }
     ui.setSidebarOverlay(false);
     mainRef.current?.focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
     document.title = page ? `${page.label} · DaveCode` : 'DaveCode';
   }, [path]);
+
+  // The desktop app is a focused studio workspace: never expose the legacy multi-page dashboard.
+  if (desktop) {
+    return (
+      <>
+        <TerminalWorkspace active />
+        <Toaster />
+      </>
+    );
+  }
 
   // Stays mounted across routes: leaving the page must not kill running agents.
   const terminal = <TerminalWorkspace active={page?.id === 'terminal'} />;

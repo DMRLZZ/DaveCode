@@ -407,12 +407,12 @@ export function useOrchestratorAgents() {
  * Hydrates the orchestrator store from `GET /runs` on mount and whenever the event stream
  * (re)opens, since snapshots sent while it was down are not replayed.
  */
-export function useOrchestratorRuns(enabled: boolean) {
+export function useOrchestratorRuns(enabled: boolean, projectId?: string) {
   const { sourceKey, connection, orchestrator } = useData();
   const { base, token } = useGateway();
   const runs = useQuery({
-    queryKey: qk(sourceKey, 'orchestrator', 'runs'),
-    queryFn: () => listOrchestratorRuns(base, token),
+    queryKey: qk(sourceKey, 'orchestrator', 'runs', projectId ?? ''),
+    queryFn: () => listOrchestratorRuns(base, token, projectId),
     enabled: enabled && connection.mode === 'live',
     retry: false,
   });
@@ -459,7 +459,10 @@ export function useStartOrchestratorRun() {
   const { orchestrator } = useData();
   const { base, token } = useGateway();
   return useMutation({
-    mutationFn: (input: StartRunInput) => startOrchestratorRun(base, token, input),
+    mutationFn: (input: StartRunInput & { projectId?: string }) => {
+      const { projectId, ...body } = input;
+      return startOrchestratorRun(base, token, body, projectId);
+    },
     onSuccess: (run) => orchestrator.upsert(run),
   });
 }
@@ -494,12 +497,12 @@ export function useApplyOrchestratorRun() {
  * The project's workspaces (checkout plus isolated panes), polled while `enabled`. `data` is
  * null when this gateway has no changes review.
  */
-export function useChangesWorkspaces(enabled: boolean) {
+export function useChangesWorkspaces(enabled: boolean, projectId?: string) {
   const { sourceKey, connection } = useData();
   const { base, token } = useGateway();
   return useQuery({
-    queryKey: qk(sourceKey, 'changes', 'workspaces'),
-    queryFn: () => listWorkspaces(base, token),
+    queryKey: qk(sourceKey, 'changes', 'workspaces', projectId ?? ''),
+    queryFn: () => listWorkspaces(base, token, projectId),
     enabled: enabled && connection.mode === 'live',
     refetchInterval: 4000,
     refetchIntervalInBackground: false,
@@ -508,12 +511,17 @@ export function useChangesWorkspaces(enabled: boolean) {
 }
 
 /** The patch of one workspace (or one of its files), refreshed when its file list changes. */
-export function useChangesDiff(id: string | undefined, file: string | undefined, version: string) {
+export function useChangesDiff(
+  id: string | undefined,
+  file: string | undefined,
+  version: string,
+  projectId?: string,
+) {
   const { sourceKey, connection } = useData();
   const { base, token } = useGateway();
   return useQuery({
-    queryKey: qk(sourceKey, 'changes', 'diff', id ?? '', file ?? '', version),
-    queryFn: () => fetchDiff(base, token, id ?? 'main', file),
+    queryKey: qk(sourceKey, 'changes', 'diff', projectId ?? '', id ?? '', file ?? '', version),
+    queryFn: () => fetchDiff(base, token, id ?? 'main', file, projectId),
     enabled: id !== undefined && connection.mode === 'live',
     placeholderData: (previous) => previous,
     retry: false,
@@ -531,29 +539,34 @@ function useChangesMutation<I, O>(run: (base: string, token: string, input: I) =
 }
 
 export const useCreateWorkspace = () =>
-  useChangesMutation((base, token, label: string) => createWorkspace(base, token, label));
+  useChangesMutation((base, token, input: string | { label: string; projectId?: string }) =>
+    typeof input === 'string'
+      ? createWorkspace(base, token, input)
+      : createWorkspace(base, token, input.label, input.projectId),
+  );
 
 export const useShipWorkspace = () =>
-  useChangesMutation((base, token, input: { id: string; ship: ShipInput }) =>
-    shipWorkspace(base, token, input.id, input.ship),
+  useChangesMutation((base, token, input: { id: string; ship: ShipInput; projectId?: string }) =>
+    shipWorkspace(base, token, input.id, input.ship, input.projectId),
   );
 
 export const useMergeWorkspace = () =>
-  useChangesMutation((base, token, input: { id: string; message?: string }) =>
-    mergeWorkspace(base, token, input.id, input.message),
+  useChangesMutation((base, token, input: { id: string; message?: string; projectId?: string }) =>
+    mergeWorkspace(base, token, input.id, input.message, input.projectId),
   );
 
 export const useRemoveWorkspace = () =>
-  useChangesMutation((base, token, input: { id: string; deleteBranch: boolean }) =>
-    removeWorkspace(base, token, input.id, input.deleteBranch),
+  useChangesMutation(
+    (base, token, input: { id: string; deleteBranch: boolean; projectId?: string }) =>
+      removeWorkspace(base, token, input.id, input.deleteBranch, input.projectId),
   );
 
 /** Suggestions change nothing on disk, so they do not refresh the workspaces. */
 export function useSuggestText() {
   const { base, token } = useGateway();
   return useMutation({
-    mutationFn: (input: { id: string; agent?: ChangesSuggestion['by'] }) =>
-      suggestText(base, token, input.id, input.agent),
+    mutationFn: (input: { id: string; agent?: ChangesSuggestion['by']; projectId?: string }) =>
+      suggestText(base, token, input.id, input.agent, input.projectId),
   });
 }
 
