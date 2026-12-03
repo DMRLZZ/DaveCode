@@ -10,17 +10,20 @@ import {
   type OrchestratorAccess,
   type OrchestratorAgent,
   type OrchestratorTask,
+  type OrchestratorWorkspaceMode,
 } from './contract';
 
 /** One line per agent, shown to the planner so it can pick who does what. */
 export const AGENT_DESCRIPTIONS: Record<OrchestratorAgent, string> = {
   claude:
-    'Claude Code (Anthropic): careful multi-file changes, refactors and reasoning about existing code.',
-  codex: 'Codex CLI (OpenAI): focused implementation work, scripts, tests and quick fixes.',
-  agy: 'Antigravity (Google): broad feature work, front-end and UI changes, exploratory tasks.',
+    'Claude Code (Anthropic): architecture, complex multi-file reasoning, cohesive refactors, and root-cause bug fixes.',
+  codex:
+    'Codex CLI (OpenAI): fast surgical implementation, backend logic, CLI scripts, data pipelines, unit/integration tests, and build/typecheck fixes.',
+  agy: 'Antigravity (Google): UI/UX design craft, visual layout, CSS/motion systems, greenfield product scaffolding, and frontend features.',
 };
 
 const TITLE_MAX_LENGTH = 120;
+const RATIONALE_MAX_LENGTH = 100;
 const PROMPT_MAX_LENGTH = 8000;
 /** Longest piece of a previous reply quoted back to the planner in the repair prompt. */
 const REPAIR_REPLY_MAX_LENGTH = 6000;
@@ -31,19 +34,24 @@ export function pickPlanner(agents: readonly OrchestratorAgent[]): OrchestratorA
 }
 
 const REPLY_SHAPE =
-  '{"tasks":[{"title":string,"agent":"claude"|"codex"|"agy","prompt":string,"dependsOn":[number]}]}';
+  '{"tasks":[{"title":string,"agent":"claude"|"codex"|"agy","reason":string,"prompt":string,"dependsOn":[number]}]}';
 
 export interface PlanPromptInput {
   objective: string;
   agents: readonly OrchestratorAgent[];
   maxTasks: number;
+  workspaceMode?: OrchestratorWorkspaceMode;
 }
 
 export function buildPlanPrompt(input: PlanPromptInput): string {
   const agentLines = input.agents.map((agent) => `- ${agent}: ${AGENT_DESCRIPTIONS[agent]}`);
+  const executionRule =
+    input.workspaceMode === 'direct'
+      ? '- Tasks run sequentially directly inside the user folder (no git worktrees). Order tasks cleanly with "dependsOn" when later steps build on earlier files, and keep each task focused.'
+      : '- Tasks run in parallel, each in its own separate copy of the repository, and their changes are merged afterwards. Give tasks different files to touch wherever possible so the merges do not conflict.';
   return [
-    'You are the planner of DaveCode, which splits one objective across several coding agents.',
-    'Do not change any file. Read the repository as much as you need, then answer with a plan.',
+    'You are the planner of DaveCode, which decides how to route and split an objective across the best coding agents.',
+    'Do not change any file. Read the project folder as much as you need, then answer with a plan.',
     '',
     'Objective:',
     input.objective,
@@ -52,12 +60,13 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     ...agentLines,
     '',
     'Rules:',
-    `- Use at most ${input.maxTasks} task${input.maxTasks === 1 ? '' : 's'}. Fewer is better when the objective is small.`,
-    '- Tasks run in parallel, each in its own separate copy of the repository, and their changes are merged afterwards. Give tasks different files to touch wherever possible so the merges do not conflict.',
-    '- When a task needs the result of another task, list it in "dependsOn" (1-based positions in the "tasks" array). It then starts only after those tasks finished and were merged.',
-    '- Each "prompt" must be self-contained: the agent sees only its own prompt and the repository, not this plan or the other prompts. Say exactly what to build or change, where, and how to know it is done.',
-    '- Write every "title" and "prompt" in the language of the objective.',
-    '- Spread the work over the agents according to their strengths.',
+    `- Use at most ${input.maxTasks} task${input.maxTasks === 1 ? '' : 's'}. Use 1 single focused task when the objective is cohesive or small; split into multiple specialized tasks when distinct concerns benefit from different agents.`,
+    executionRule,
+    '- When a task needs the result of another task, list it in "dependsOn" (1-based positions in the "tasks" array). It then starts only after those tasks finished.',
+    '- Each "prompt" must be self-contained: the agent sees only its own prompt and the project folder, not this plan or the other prompts. Say exactly what to build or change, where, and how to know it is done.',
+    '- Include a short "reason" (under 80 characters) explaining why that agent is the best match for the task.',
+    '- Write every "title", "reason" and "prompt" in the language of the objective.',
+    '- Choose the single best-suited agent for each task based on their strengths.',
     '',
     'Reply with ONLY a JSON object, no prose and no code fence, of this shape:',
     REPLY_SHAPE,
@@ -96,6 +105,8 @@ export interface TaskPromptInput {
   tasks: ReadonlyArray<Pick<OrchestratorTask, 'id' | 'title' | 'agent'>>;
   /** What the run lets its agents do (default `edit`). */
   access?: OrchestratorAccess;
+  /** Whether the task edits the user folder directly or runs in an isolated git worktree. */
+  workspaceMode?: OrchestratorWorkspaceMode;
   /** A first attempt stopped half way; its files are still in the worktree. */
   retry?: boolean;
 }
@@ -132,16 +143,21 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
       '',
     );
   }
+  const direct = input.workspaceMode === 'direct';
   if (deps.length > 0) {
     lines.push(
-      'The results of these tasks are already in your copy of the repository:',
+      direct
+        ? 'The results of these tasks are already in the project folder:'
+        : 'The results of these tasks are already in your copy of the repository:',
       ...deps.map((t) => `- ${t.title}`),
       '',
     );
   }
   if (others.length > 0) {
     lines.push(
-      'Other agents work on these parts in parallel, in their own copies of the repository:',
+      direct
+        ? 'Other agents handle these parts of the objective:'
+        : 'Other agents work on these parts in parallel, in their own copies of the repository:',
       ...others.map((t) => `- ${t.title} (${t.agent})`),
       '',
     );
@@ -149,7 +165,9 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
   lines.push(
     'Rules:',
     '- Keep to the scope of your task; leave the other parts to the other agents.',
-    '- Do not commit, push, create or switch branches. DaveCode commits and merges your changes.',
+    direct
+      ? '- Do not run git commands unless the task explicitly asks for them; your edits apply directly to the project folder.'
+      : '- Do not commit, push, create or switch branches. DaveCode commits and merges your changes.',
     '- Do not read or modify anything under `.davecode/`.',
     verificationRule(input.task.agent, input.access ?? 'edit'),
     '- When you are done, finish with a short summary of what you changed and anything left open.',
@@ -164,6 +182,7 @@ const dependencySchema = z.union([z.number(), z.string()]);
 const plannedTaskSchema = z.object({
   title: z.string().trim().min(1),
   agent: z.string().optional(),
+  reason: z.string().optional(),
   prompt: z.string().trim().min(1),
   dependsOn: z.array(dependencySchema).nullish(),
 });
@@ -258,10 +277,14 @@ export function parsePlan(text: string, options: ParsePlanOptions): ParsePlanRes
       if (dep === undefined || dep < 1 || dep > planned.length || dep === index + 1) continue;
       deps.add(`t${dep}`);
     }
+    const rationale = p.reason
+      ? clip(p.reason.replace(/\s+/g, ' ').trim(), RATIONALE_MAX_LENGTH)
+      : '';
     return {
       id: `t${index + 1}`,
       title: clip(p.title.replace(/\s+/g, ' '), TITLE_MAX_LENGTH),
       agent,
+      ...(rationale ? { rationale } : {}),
       prompt: clip(p.prompt, PROMPT_MAX_LENGTH),
       dependsOn: [...deps],
       status: 'pending',

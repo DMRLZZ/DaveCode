@@ -182,4 +182,28 @@ describe('parsePlan', () => {
       ]),
     ).toBeUndefined();
   });
+
+  it('keeps trimmed agent rationale when provided and adapts prompts for direct mode', () => {
+    const result = parsePlan(
+      reply([task('Design hero', { agent: 'agy', reason: '  UI layout and motion craft  ' })]),
+      { agents: ['claude', 'agy'], maxTasks: 3 },
+    );
+    expect(result.ok && result.tasks[0]?.rationale).toBe('UI layout and motion craft');
+
+    const directPlan = buildPlanPrompt({
+      objective: 'Build a landing page',
+      agents: ['claude', 'agy'],
+      maxTasks: 3,
+      workspaceMode: 'direct',
+    });
+    expect(directPlan).toContain('sequentially directly inside the user folder');
+
+    const directTask = buildTaskPrompt({
+      objective: 'Build a landing page',
+      task: { id: 't1', title: 'Hero', agent: 'agy', prompt: 'Create index.html', dependsOn: [] },
+      tasks: [{ id: 't1', title: 'Hero', agent: 'agy' }],
+      workspaceMode: 'direct',
+    });
+    expect(directTask).toContain('apply directly to the project folder');
+  });
 });

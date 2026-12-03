@@ -647,6 +647,7 @@ interface StartRunInput {
   maxTasks?: number; // 1–8, default 5
   planner?: 'claude' | 'codex' | 'agy'; // must be installed; default: first allowed of claude, codex, agy
   access?: 'edit' | 'full'; // default 'edit'; recorded on the run as `access`
+  workspaceMode?: 'isolated' | 'direct' | 'auto'; // default 'isolated'; 'direct' runs in folder with no git required; 'auto' uses 'isolated' when git is ready else 'direct'
 }
 interface AgentAvailability {
   agent: 'claude' | 'codex' | 'agy';
@@ -693,13 +694,15 @@ task succeeded) or `cancelled`. Task status (`OrchestratorTaskStatus`): `pending
 its branch conflicts with the integration branch, so it stays unmerged), `cancelled` and
 `skipped` (a dependency did not finish). `error` fields are short and redacted, never a secret.
 
-Git: a run starts from the current branch and commit (`baseBranch`, `baseCommit`). It creates the
-integration branch `davecode/run-<id>` and one `davecode/run-<id>-<taskId>` branch per task, each
-checked out in a worktree under `<DAVECODE_HOME>/worktrees/<project key>/<id>/<taskId>`, outside
-the repository (the key is the first 16 hex digits of the SHA-256 of the project path). The
-orchestrator never touches the user's working tree until `apply`, which merges the integration
-branch into `baseBranch` and only when the tree is clean. It never pushes. Cleaning up a run
-removes its worktrees but keeps the branches, so nothing an agent did is lost.
+Git / Direct workspace: in `isolated` mode, a run starts from the current branch and commit
+(`baseBranch`, `baseCommit`), creates `davecode/run-<id>` and one worktree per task under
+`<DAVECODE_HOME>/worktrees/<project key>/<id>/<taskId>`, and never touches the working tree until
+`apply`. In `direct` mode (or when `auto` falls back on a folder without git/commits), tasks run
+sequentially directly inside the project folder and track changed files by content snapshot — no
+git repository or `apply` step is needed. Each planned task may include a short `rationale`
+explaining why the planner chose that agent. Multi-folder desktop hosts accept an optional
+`?project=<16-hex-id>` query parameter on `/api/orchestrator/*` and `/api/changes/*` routes and
+record `projectId` on runs.
 
 Progress is streamed on `/api/events` as:
 

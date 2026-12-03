@@ -44,6 +44,16 @@ export const ORCHESTRATOR_LIMITS = {
 export const ORCHESTRATOR_ACCESS = ['edit', 'full'] as const;
 export type OrchestratorAccess = (typeof ORCHESTRATOR_ACCESS)[number];
 
+/**
+ * How a run interacts with the project folder:
+ * - `isolated`: git worktree per task merged onto an integration branch (requires a git repo with commits).
+ * - `direct`: agents edit the project folder directly, sequentially, with zero git requirements.
+ * - `auto`: uses `isolated` when the folder is a ready git repository, otherwise falls back to `direct`.
+ */
+export const ORCHESTRATOR_WORKSPACE_MODES = ['isolated', 'direct', 'auto'] as const;
+export type OrchestratorRequestedMode = (typeof ORCHESTRATOR_WORKSPACE_MODES)[number];
+export type OrchestratorWorkspaceMode = 'isolated' | 'direct';
+
 export type OrchestratorRunStatus =
   /** The planner agent is splitting the objective. */
   | 'planning'
@@ -72,6 +82,8 @@ export interface OrchestratorTask {
   id: string;
   title: string;
   agent: OrchestratorAgent;
+  /** Short reason why the planner selected this agent for the task. */
+  rationale?: string;
   /** The full instruction the agent receives. */
   prompt: string;
   /** Ids of tasks whose results this one builds on. */
@@ -99,6 +111,10 @@ export interface OrchestratorRun {
   planner?: OrchestratorAgent;
   /** What the task agents may do. Missing on runs recorded before 0.8 (they ran as `edit`). */
   access?: OrchestratorAccess;
+  /** Whether the run edited the folder directly or ran in isolated git worktrees. */
+  workspaceMode?: OrchestratorWorkspaceMode;
+  /** Stable identifier of the open project folder this run belongs to (multi-folder workspaces). */
+  projectId?: string;
   /** Branch and commit the run started from. */
   baseBranch?: string;
   baseCommit?: string;
@@ -216,6 +232,8 @@ export const startRunSchema = z.object({
   planner: z.enum(ORCHESTRATOR_AGENTS).optional(),
   /** Defaults to `edit`. */
   access: z.enum(ORCHESTRATOR_ACCESS).optional(),
+  /** Where tasks execute. Defaults to `isolated` when omitted; UI sends `auto` or `direct`. */
+  workspaceMode: z.enum(ORCHESTRATOR_WORKSPACE_MODES).optional(),
 });
 export type StartRunInput = z.infer<typeof startRunSchema>;
 

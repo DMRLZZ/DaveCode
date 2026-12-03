@@ -1030,3 +1030,90 @@ describe('transcript', () => {
     expect(makeService().transcript('quiet')).toEqual({});
   });
 });
+
+describe('direct (no-git) workspace mode', () => {
+  it('falls back to direct mode in auto when the folder is not a git repo and detects changed files', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'davecode-nogit-'));
+    try {
+      writeFileSync(join(projectDir, 'index.txt'), 'v1\n');
+      workspace.checkResult = { ok: false, reason: 'not a git repository' };
+      const service = createOrchestratorService({
+        projectDir,
+        projectId: 'a1b2c3d4e5f60708',
+        home,
+        events,
+        runner,
+        workspace,
+        now: () => {
+          clock += 1000;
+          return new Date(clock);
+        },
+        newId: () => `r${++ids}`,
+      });
+      services.push(service);
+
+      const started = await service.start({
+        objective: 'Create a note',
+        agents: ['claude', 'agy'],
+        workspaceMode: 'auto',
+      });
+      expect(started.workspaceMode).toBe('direct');
+      expect(started.projectId).toBe('a1b2c3d4e5f60708');
+      expect(started.integrationBranch).toBeUndefined();
+
+      const p = await runner.plan();
+      p.resolve(
+        plan([
+          { title: 'Step 1', agent: 'claude' },
+          { title: 'Step 2', agent: 'agy' },
+        ]),
+      );
+
+      // Direct mode runs tasks sequentially in projectDir (never concurrently).
+      const first = await runner.next((c) => c.request.mode === 'edit');
+      expect(first.request.cwd).toBe(projectDir);
+      expect(runner.editCalls()).toHaveLength(1);
+      writeFileSync(join(projectDir, 'index.txt'), 'v2\n');
+      first.resolve(ok('Updated index.txt'));
+
+      const second = await runner.next((c) => c.request.mode === 'edit');
+      expect(second.request.cwd).toBe(projectDir);
+      writeFileSync(join(projectDir, 'created.txt'), 'new\n');
+      second.resolve(ok('Added created.txt'));
+
+      const done = await settle(service, started.id);
+      expect(done.status).toBe('done');
+      expect(done.summary).toContain('directly in your folder');
+      expect(done.tasks[0]?.changedFiles).toEqual(['index.txt']);
+      expect(done.tasks[1]?.changedFiles).toEqual(['created.txt']);
+      expect(workspace.log).not.toContain(`cleanup ${started.id}`);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips git check completely when workspaceMode is direct', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'davecode-direct-mode-'));
+    try {
+      const service = createOrchestratorService({
+        projectDir,
+        home,
+        events,
+        runner,
+        workspace,
+      });
+      services.push(service);
+      const started = await service.start({
+        objective: 'Do direct edit',
+        agents: ['claude'],
+        workspaceMode: 'direct',
+      });
+      expect(started.workspaceMode).toBe('direct');
+      expect(workspace.log).toEqual([]);
+      service.cancel(started.id);
+      await settle(service, started.id);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+});

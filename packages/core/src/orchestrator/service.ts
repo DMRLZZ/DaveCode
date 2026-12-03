@@ -19,11 +19,13 @@ import {
   type OrchestratorService,
   type OrchestratorTask,
   type OrchestratorWorkspace,
+  type OrchestratorWorkspaceMode,
   type RunTranscript,
   type StartRunInput,
   startRunSchema,
   type TaskWorkspace,
 } from './contract';
+import { diffProjectSnapshots, snapshotProjectFiles } from './direct';
 import {
   buildPlanPrompt,
   buildRepairPrompt,
@@ -37,6 +39,8 @@ import { OrchestratorStore, TranscriptStore } from './store';
 export interface OrchestratorServiceOptions {
   /** Absolute project root. */
   projectDir: string;
+  /** Optional stable project identifier (set in multi-folder workspaces). */
+  projectId?: string;
   /** DaveCode home: runs are kept under `<home>/orchestrator/`. */
   home: string;
   events: EventBus;
@@ -146,14 +150,30 @@ class OrchestratorEngine implements OrchestratorService {
     this.starting = true;
     try {
       const { workspace, runner } = this.options;
-      let head: { branch: string; commit: string };
-      try {
-        const checked = await workspace.check();
-        if (!checked.ok) throw new OrchestratorError('not_a_repository', clip(checked.reason, 300));
-        head = { branch: checked.branch, commit: checked.commit };
-      } catch (err) {
-        if (err instanceof OrchestratorError) throw err;
-        throw new OrchestratorError('not_a_repository', errorText(err));
+      const requested = input.workspaceMode ?? 'isolated';
+      let mode: OrchestratorWorkspaceMode = 'isolated';
+      let head: { branch: string; commit: string } | undefined;
+
+      if (requested === 'direct') {
+        mode = 'direct';
+      } else {
+        try {
+          const checked = await workspace.check();
+          if (checked.ok) {
+            head = { branch: checked.branch, commit: checked.commit };
+          } else if (requested === 'auto') {
+            mode = 'direct';
+          } else {
+            throw new OrchestratorError('not_a_repository', clip(checked.reason, 300));
+          }
+        } catch (err) {
+          if (err instanceof OrchestratorError) throw err;
+          if (requested === 'auto') {
+            mode = 'direct';
+          } else {
+            throw new OrchestratorError('not_a_repository', errorText(err));
+          }
+        }
       }
 
       const availability = await runner.availability();
@@ -178,11 +198,19 @@ class OrchestratorEngine implements OrchestratorService {
       const planner = input.planner ?? pickPlanner(agents);
 
       const id = this.newId();
-      let integrationBranch: string;
-      try {
-        integrationBranch = await this.git.run(() => workspace.createIntegration(id, head.commit));
-      } catch (err) {
-        throw new OrchestratorError('not_a_repository', errorText(err));
+      let integrationBranch: string | undefined;
+      if (mode === 'isolated' && head) {
+        const baseCommit = head.commit;
+        try {
+          integrationBranch = await this.git.run(() => workspace.createIntegration(id, baseCommit));
+        } catch (err) {
+          if (requested === 'auto') {
+            mode = 'direct';
+            head = undefined;
+          } else {
+            throw new OrchestratorError('not_a_repository', errorText(err));
+          }
+        }
       }
 
       const stamp = this.stamp();
@@ -193,9 +221,10 @@ class OrchestratorEngine implements OrchestratorService {
         agents,
         planner,
         access: input.access ?? 'edit',
-        baseBranch: head.branch,
-        baseCommit: head.commit,
-        integrationBranch,
+        workspaceMode: mode,
+        ...(this.options.projectId ? { projectId: this.options.projectId } : {}),
+        ...(head ? { baseBranch: head.branch, baseCommit: head.commit } : {}),
+        ...(integrationBranch ? { integrationBranch } : {}),
         tasks: [],
         createdAt: stamp,
         updatedAt: stamp,
@@ -306,10 +335,12 @@ class OrchestratorEngine implements OrchestratorService {
         this.changed(run);
       }
     } finally {
-      try {
-        await this.options.workspace.cleanup(run.id);
-      } catch {
-        // Leftover worktrees are harmless; the branches hold the work.
+      if (run.workspaceMode !== 'direct') {
+        try {
+          await this.options.workspace.cleanup(run.id);
+        } catch {
+          // Leftover worktrees are harmless; the branches hold the work.
+        }
       }
     }
   }
@@ -317,7 +348,12 @@ class OrchestratorEngine implements OrchestratorService {
   private async plan(active: ActiveRun, maxTasks: number): Promise<OrchestratorTask[]> {
     const { run } = active;
     const planner = run.planner!;
-    const promptInput: PlanPromptInput = { objective: run.objective, agents: run.agents, maxTasks };
+    const promptInput: PlanPromptInput = {
+      objective: run.objective,
+      agents: run.agents,
+      maxTasks,
+      ...(run.workspaceMode ? { workspaceMode: run.workspaceMode } : {}),
+    };
     const ask = async (prompt: string): Promise<AgentRunResult> => {
       const result = await this.options.runner.run({
         agent: planner,
@@ -355,11 +391,12 @@ class OrchestratorEngine implements OrchestratorService {
     const { run, controller } = active;
     const running = new Map<string, Promise<void>>();
     const busyAgents = new Set<OrchestratorAgent>();
+    const maxParallel = run.workspaceMode === 'direct' ? 1 : ORCHESTRATOR_LIMITS.maxParallel;
 
     while (!controller.signal.aborted) {
       this.skipBlocked(run);
       for (const task of run.tasks) {
-        if (running.size >= ORCHESTRATOR_LIMITS.maxParallel) break;
+        if (running.size >= maxParallel) break;
         if (task.status !== 'pending' || busyAgents.has(task.agent)) continue;
         if (!task.dependsOn.every((dep) => this.taskById(run, dep)?.status === 'done')) continue;
         busyAgents.add(task.agent);
@@ -411,32 +448,45 @@ class OrchestratorEngine implements OrchestratorService {
     const { run, controller } = active;
     const { workspace, runner } = this.options;
     const signal = controller.signal;
+    const direct = run.workspaceMode === 'direct';
     task.status = 'running';
     task.startedAt = this.stamp();
     this.changed(run);
     try {
-      const ws: TaskWorkspace = await this.git.run(() =>
-        workspace.createTask(run.id, task.id, run.integrationBranch!),
-      );
-      task.branch = ws.branch;
-      if (signal.aborted) throw signal.reason;
-      this.changed(run);
+      let ws: TaskWorkspace | undefined;
+      let beforeSnapshot: Map<string, string> | undefined;
+      if (direct) {
+        beforeSnapshot = await snapshotProjectFiles(this.options.projectDir);
+        this.output(run.id, task.id, {
+          kind: 'status',
+          text: `Starting ${task.agent} directly in project folder`,
+        });
+      } else {
+        ws = await this.git.run(() =>
+          workspace.createTask(run.id, task.id, run.integrationBranch!),
+        );
+        task.branch = ws.branch;
+        if (signal.aborted) throw signal.reason;
+        this.changed(run);
+        this.output(run.id, task.id, {
+          kind: 'status',
+          text: `Starting ${task.agent} on ${ws.branch}`,
+        });
+      }
 
-      this.output(run.id, task.id, {
-        kind: 'status',
-        text: `Starting ${task.agent} on ${ws.branch}`,
-      });
       const access = run.access ?? 'edit';
+      const cwd = direct ? this.options.projectDir : ws!.path;
       let result: AgentRunResult | undefined;
       for (let attempt = 1; attempt <= ORCHESTRATOR_LIMITS.taskAttempts; attempt++) {
         result = await runner.run({
           agent: task.agent,
-          cwd: ws.path,
+          cwd,
           prompt: buildTaskPrompt({
             objective: run.objective,
             task,
             tasks: run.tasks,
             access,
+            workspaceMode: run.workspaceMode ?? 'isolated',
             retry: attempt > 1,
           }),
           mode: 'edit',
@@ -447,7 +497,7 @@ class OrchestratorEngine implements OrchestratorService {
         });
         if (signal.aborted) throw signal.reason;
         if (result.ok || !result.retryable || attempt === ORCHESTRATOR_LIMITS.taskAttempts) break;
-        // The worktree keeps what the first attempt wrote, so the second one picks it up.
+        // The folder/worktree keeps what the first attempt wrote, so the second one picks it up.
         this.output(run.id, task.id, {
           kind: 'status',
           text: `${task.agent} stopped (${result.error ?? 'no reason given'}); trying once more.`,
@@ -461,13 +511,20 @@ class OrchestratorEngine implements OrchestratorService {
         return;
       }
 
-      const files = await this.git.run(() => workspace.commitTask(ws, `davecode: ${task.title}`));
+      if (direct) {
+        const afterSnapshot = await snapshotProjectFiles(this.options.projectDir);
+        task.changedFiles = diffProjectSnapshots(beforeSnapshot ?? new Map(), afterSnapshot);
+        this.endTask(task, 'done');
+        return;
+      }
+
+      const files = await this.git.run(() => workspace.commitTask(ws!, `davecode: ${task.title}`));
       task.changedFiles = files;
       if (files.length > 0) {
         const merged = await this.git.run(() =>
           workspace.mergeIntoIntegration(
             run.id,
-            ws.branch,
+            ws!.branch,
             `davecode: merge ${task.id} ${task.title}`,
           ),
         );
@@ -493,6 +550,7 @@ class OrchestratorEngine implements OrchestratorService {
     const total = run.tasks.length;
     const done = run.tasks.filter((t) => t.status === 'done').length;
     const notes = run.tasks.filter((t) => t.status !== 'done').map((t) => describeOutcome(t));
+    const direct = run.workspaceMode === 'direct';
     const where = run.integrationBranch ?? 'the integration branch';
 
     if (cancelled) {
@@ -500,11 +558,15 @@ class OrchestratorEngine implements OrchestratorService {
       run.summary =
         total === 0
           ? 'Cancelled while planning.'
-          : `Cancelled: ${done} of ${total} tasks had finished on ${where}.`;
+          : direct
+            ? `Cancelled: ${done} of ${total} tasks had finished in your folder.`
+            : `Cancelled: ${done} of ${total} tasks had finished on ${where}.`;
     } else if (done > 0) {
       run.status = 'done';
       const tail = notes.length > 0 ? ` ${notes.join('; ')}.` : '';
-      run.summary = `${done} of ${total} tasks finished on ${where}.${tail} Apply it to merge into ${run.baseBranch ?? 'the base branch'}.`;
+      run.summary = direct
+        ? `${done} of ${total} tasks finished directly in your folder.${tail}`
+        : `${done} of ${total} tasks finished on ${where}.${tail} Apply it to merge into ${run.baseBranch ?? 'the base branch'}.`;
     } else {
       run.status = 'failed';
       run.error = 'No task finished.';
