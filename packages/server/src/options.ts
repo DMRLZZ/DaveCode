@@ -113,10 +113,20 @@ export interface GatewayOptions {
    */
   orchestrator?: OrchestratorService;
   /**
+   * Multi-folder resolver for `/api/orchestrator/*` when `?project=<id>` is supplied (or omitted).
+   * Takes precedence over `orchestrator` when provided.
+   */
+  resolveOrchestrator?: (projectId?: string, runId?: string) => OrchestratorService | undefined;
+  /**
    * Changes review for the served project (`/api/changes/*`): isolated pane worktrees, diffs and
    * commit, push and pull request. Inject it only when the gateway and the user share a machine.
    */
   changes?: ChangesService;
+  /**
+   * Multi-folder resolver for `/api/changes/*` when `?project=<id>` is supplied (or omitted).
+   * Takes precedence over `changes` when provided.
+   */
+  resolveChanges?: (projectId?: string) => ChangesService | undefined;
   /**
    * Agent chats in the served project (`/api/chat/*`). Inject it only when the gateway and the
    * user share a machine: it runs the vendor CLIs the user is signed in to, in the project.

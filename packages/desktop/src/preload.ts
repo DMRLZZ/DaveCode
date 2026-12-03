@@ -10,7 +10,14 @@ function subscribe<T extends unknown[]>(channel: string, listener: (...args: T) 
 
 contextBridge.exposeInMainWorld('davecodeDesktop', {
   platform: process.platform,
-  chooseProject: () => ipcRenderer.invoke('desktop:choose-project'),
+  chooseProject: () => ipcRenderer.invoke('projects:add'),
+  projects: {
+    list: () => ipcRenderer.invoke('projects:list'),
+    add: () => ipcRenderer.invoke('projects:add'),
+    remove: (id: string) => ipcRenderer.invoke('projects:remove', id),
+    select: (id: string) => ipcRenderer.invoke('projects:select', id),
+    onChanged: (listener: (snapshot: unknown) => void) => subscribe('projects:changed', listener),
+  },
   workspace: {
     load: () => ipcRenderer.invoke('workspace:load'),
     save: (state: unknown) => ipcRenderer.invoke('workspace:save', state),

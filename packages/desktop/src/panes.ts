@@ -9,9 +9,12 @@ export type PaneKind = 'shell' | AgentId;
 
 /** Same rule as core's `WORKSPACE_ID_PATTERN`: isolated workspace ids, never a path. */
 const WORKSPACE_ID = /^[a-z0-9]{4,24}$/;
+const PROJECT_ID = /^[a-f0-9]{16}$/;
 
 export const openSchema = z.object({
   kind: z.enum(PANE_KINDS as [string, ...string[]]).transform((kind) => kind as PaneKind),
+  /** Approved open project id (resolved in main process; never a raw path). */
+  projectId: z.string().regex(PROJECT_ID).optional(),
   /** Isolated workspace to open the pane in (created through `/api/changes`). */
   workspace: z.string().regex(WORKSPACE_ID).optional(),
   cols: z.number().int().min(2).max(500),

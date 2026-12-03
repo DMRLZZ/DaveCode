@@ -140,6 +140,7 @@ export function orchestratorWorktreesDir(home: string, projectDir: string): stri
  */
 export function createProjectOrchestrator(options: {
   projectDir: string;
+  projectId?: string;
   home: string;
   env: NodeJS.ProcessEnv;
   events: EventBus;
@@ -147,6 +148,7 @@ export function createProjectOrchestrator(options: {
   const projectDir = resolve(options.projectDir);
   return createOrchestratorService({
     projectDir,
+    ...(options.projectId ? { projectId: options.projectId } : {}),
     home: options.home,
     events: options.events,
     runner: createCliAgentRunner({ env: options.env }),
@@ -226,11 +228,15 @@ export interface RuntimeOptions {
    * built for the project when the gateway binds to loopback.
    */
   orchestrator?: OrchestratorService | false;
+  /** Optional multi-project orchestrator resolver (used by the multi-folder desktop app). */
+  resolveOrchestrator?: GatewayOptions['resolveOrchestrator'];
   /**
    * Changes review to serve, or false for none. By default one is built for the project when the
    * gateway binds to loopback.
    */
   changes?: ChangesService | false;
+  /** Optional multi-project changes resolver (used by the multi-folder desktop app). */
+  resolveChanges?: GatewayOptions['resolveChanges'];
   /**
    * Agent chats to serve (closed with the runtime), or false for none. By default one is built
    * for the project when the gateway binds to loopback.
@@ -362,7 +368,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
       logger: options.logger ?? false,
       ...(account ? { account } : {}),
       ...(orchestrator ? { orchestrator } : {}),
+      ...(options.resolveOrchestrator ? { resolveOrchestrator: options.resolveOrchestrator } : {}),
       ...(changes ? { changes } : {}),
+      ...(options.resolveChanges ? { resolveChanges: options.resolveChanges } : {}),
       ...(chat ? { chat } : {}),
       ...((options.loginLauncher ?? loginLauncher)
         ? { loginLauncher: options.loginLauncher ?? loginLauncher }

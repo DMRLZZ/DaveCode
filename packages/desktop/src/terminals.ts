@@ -29,9 +29,13 @@ export interface LaunchOptions {
 
 /** Owns the pseudo-terminals behind the panes. All of them die with the project or the window. */
 export class Terminals {
-  private readonly panes = new Map<string, IPty>();
+  private readonly panes = new Map<string, { pty: IPty; projectId?: string | undefined }>();
   private module: Pty | undefined;
   private windowsShells: ShellLocations | undefined;
+
+  get size(): number {
+    return this.panes.size;
+  }
 
   constructor(
     /** The bundled runtime carries the native module, outside the app's asar archive. */
@@ -61,7 +65,7 @@ export class Terminals {
     return windowsShellPlan(resolveShell(shell, found), found, command);
   }
 
-  open(kind: PaneKind, cwd: string, cols: number, rows: number): string {
+  open(kind: PaneKind, cwd: string, cols: number, rows: number, projectId?: string): string {
     const plan = this.plan(kind);
     const pty = this.load().spawn(plan.file, plan.args, {
       name: 'xterm-256color',
@@ -71,7 +75,7 @@ export class Terminals {
       env: paneEnv(process.env),
     });
     const id = randomUUID();
-    this.panes.set(id, pty);
+    this.panes.set(id, { pty, projectId });
     pty.onData((data) => this.events.data(id, data));
     pty.onExit(({ exitCode }) => {
       if (this.panes.delete(id)) this.events.exit(id, exitCode);
@@ -80,25 +84,31 @@ export class Terminals {
   }
 
   write(id: string, data: string): void {
-    this.panes.get(id)?.write(data);
+    this.panes.get(id)?.pty.write(data);
   }
 
   resize(id: string, cols: number, rows: number): void {
     try {
-      this.panes.get(id)?.resize(cols, rows);
+      this.panes.get(id)?.pty.resize(cols, rows);
     } catch {
       /* The process can exit between the renderer's resize and this call. */
     }
   }
 
   close(id: string): void {
-    const pty = this.panes.get(id);
-    if (!pty) return;
+    const entry = this.panes.get(id);
+    if (!entry) return;
     this.panes.delete(id);
     try {
-      pty.kill();
+      entry.pty.kill();
     } catch {
       /* Already gone. */
+    }
+  }
+
+  closeByProject(projectId: string): void {
+    for (const [id, entry] of [...this.panes.entries()]) {
+      if (entry.projectId === projectId) this.close(id);
     }
   }
 

@@ -301,8 +301,8 @@ export async function buildGateway(
   registerV1Routes(app, engine);
   registerAuthRoutes(app, login);
   registerAccountRoutes(app, options.account);
-  registerOrchestratorRoutes(app, engine, options.orchestrator);
-  registerChangesRoutes(app, engine, options.changes);
+  registerOrchestratorRoutes(app, engine, options.orchestrator, options.resolveOrchestrator);
+  registerChangesRoutes(app, engine, options.changes, options.resolveChanges);
   registerChatRoutes(app, engine, options.chat);
   registerApiRoutes(app, engine, options);
   registerEventRoutes(app, engine, options.heartbeatMs ?? 15_000);

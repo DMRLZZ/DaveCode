@@ -27,17 +27,47 @@ function orchestratorError(error: unknown): OrchestratorError | undefined {
     : undefined;
 }
 
+const PROJECT_ID = /^[a-f0-9]{16}$/;
+
+function queryProject(query: unknown): string | undefined | null {
+  if (!query || typeof query !== 'object' || !('project' in query)) return undefined;
+  const value = (query as { project?: unknown }).project;
+  if (value === undefined || value === '') return undefined;
+  if (typeof value !== 'string' || !PROJECT_ID.test(value)) return null;
+  return value;
+}
+
 /**
  * Pane orchestrator: `/api/orchestrator/*`. Registered only when the host gave the gateway an
- * `OrchestratorService`; every decision is the service's, these routes only translate HTTP.
+ * `OrchestratorService` (or a multi-project resolver); every decision is the service's, these
+ * routes only translate HTTP.
  */
 export function registerOrchestratorRoutes(
   app: FastifyInstance,
   engine: Engine,
   orchestrator?: OrchestratorService,
+  resolveOrchestrator?: (projectId?: string, runId?: string) => OrchestratorService | undefined,
 ): void {
-  if (!orchestrator) return;
+  if (!orchestrator && !resolveOrchestrator) return;
   const { audit } = engine;
+
+  const pick = (
+    reply: FastifyReply,
+    query: unknown,
+    runId?: string,
+  ): OrchestratorService | null => {
+    const project = queryProject(query);
+    if (project === null) {
+      sendApiError(reply, 400, 'invalid_query', '`project` must be a 16-hex project id');
+      return null;
+    }
+    const service = resolveOrchestrator ? resolveOrchestrator(project, runId) : orchestrator;
+    if (!service) {
+      sendApiError(reply, 404, 'not_found', 'No orchestrator is available for this project.');
+      return null;
+    }
+    return service;
+  };
 
   /** Maps `OrchestratorError` refusals to the `/api` error envelope; anything else is a 500. */
   const guarded = async <T>(
@@ -59,22 +89,28 @@ export function registerOrchestratorRoutes(
   const unknownRun = (reply: FastifyReply, id: string) =>
     sendApiError(reply, 404, 'not_found', `unknown run "${id}"`);
 
-  app.get('/api/orchestrator/agents', async (_request, reply) => {
+  app.get('/api/orchestrator/agents', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return { agents: await orchestrator.agents() };
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
+    return { agents: await svc.agents() };
   });
 
-  app.get('/api/orchestrator/runs', async (_request, reply) => {
+  app.get('/api/orchestrator/runs', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return { runs: orchestrator.list() };
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
+    return { runs: svc.list() };
   });
 
   app.post('/api/orchestrator/runs', async (request, reply) => {
+    const svc = pick(reply, request.query);
+    if (!svc) return reply;
     const parsed = startRunSchema.safeParse(request.body);
     if (!parsed.success) {
       return sendApiError(reply, 400, 'invalid_body', z.prettifyError(parsed.error));
     }
-    const result = await guarded(reply, () => orchestrator.start(parsed.data));
+    const result = await guarded(reply, () => svc.start(parsed.data));
     if (!result.ok) return result.reply;
     audit.record({
       actor: 'api',
@@ -87,7 +123,9 @@ export function registerOrchestratorRoutes(
 
   app.get<{ Params: { id: string } }>('/api/orchestrator/runs/:id', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const run = orchestrator.get(request.params.id);
+    const svc = pick(reply, request.query, request.params.id);
+    if (!svc) return reply;
+    const run = svc.get(request.params.id);
     if (!run) return unknownRun(reply, request.params.id);
     return run;
   });
@@ -96,7 +134,9 @@ export function registerOrchestratorRoutes(
     '/api/orchestrator/runs/:id/output',
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const output = orchestrator.transcript(request.params.id);
+      const svc = pick(reply, request.query, request.params.id);
+      if (!svc) return reply;
+      const output = svc.transcript(request.params.id);
       if (!output) return unknownRun(reply, request.params.id);
       return { output };
     },
@@ -106,11 +146,13 @@ export function registerOrchestratorRoutes(
     '/api/orchestrator/runs/:id/cancel',
     async (request, reply) => {
       const { id } = request.params;
-      if (orchestrator.cancel(id)) {
+      const svc = pick(reply, request.query, id);
+      if (!svc) return reply;
+      if (svc.cancel(id)) {
         audit.record({ actor: 'api', action: 'orchestrator.cancel', target: id });
         return reply.code(204).send();
       }
-      const run = orchestrator.get(id);
+      const run = svc.get(id);
       if (!run) return unknownRun(reply, id);
       return sendApiError(reply, 409, 'not_active', `run "${id}" is already ${run.status}`);
     },
@@ -120,7 +162,9 @@ export function registerOrchestratorRoutes(
     '/api/orchestrator/runs/:id/apply',
     async (request, reply) => {
       const { id } = request.params;
-      const result = await guarded(reply, () => orchestrator.apply(id));
+      const svc = pick(reply, request.query, id);
+      if (!svc) return reply;
+      const result = await guarded(reply, () => svc.apply(id));
       if (!result.ok) return result.reply;
       audit.record({ actor: 'api', action: 'orchestrator.apply', target: id });
       return result.value;
