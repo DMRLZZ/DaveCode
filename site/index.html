@@ -53,6 +53,7 @@
       <a class="brand" href="/" aria-label="DaveCode home"><img src="/assets/mark.svg" width="26" height="26" alt="" />DaveCode</a>
       <nav aria-label="Main">
         <a href="#agents">Agents</a>
+        <a href="#desktop">Desktop</a>
         <a href="#why">Why DaveCode</a>
         <a href="/davedit.html">Davedit</a>
         <a href="https://github.com/DMRLZZ/DaveCode" target="_blank" rel="noreferrer">GitHub ↗</a>
@@ -77,7 +78,7 @@
           <div class="term-body">
             <div class="banner">
 <img class="bird" src="/assets/mark.svg" width="64" height="64" alt="" />
-              <div class="banner-text"><p><b>DaveCode</b> <i>v0.4</i></p><p><i>~/projects/shop</i></p></div>
+              <div class="banner-text"><p><b>DaveCode</b> <i>v0.10</i></p><p><i>~/projects/shop</i></p></div>
             </div>
             <p class="line">Signed in as you@example.com, using claude-cli/opus</p>
             <div class="input"><span>›</span> <span class="typed">/</span><span class="caret" aria-hidden="true"></span></div>
@@ -123,7 +124,18 @@
             <p class="out">No blocking findings, 2 notes</p>
           </article>
         </div>
-        <p class="caption">Multi-pane workspace with a DaveCode orchestrator: coming to the desktop app.</p>
+        <p class="caption">Run them in split panes of the desktop app, or let the orchestrator divide one objective between them.</p>
+      </section>
+
+      <section class="why wrap" id="desktop" aria-labelledby="desktop-title">
+        <h2 id="desktop-title">One objective.<br /><span>The right agent for each part.</span></h2>
+        <p class="body">Type what you want built. The lead agent splits it into one task or several, picks Claude Code, Codex or Antigravity for each part and says why, and every agent's work streams live in its own card.</p>
+        <div class="grid">
+          <article><h3>Any folder</h3><p>No git required: in a plain folder the agents work in place and DaveCode records the files each one changed. In a git repository, each task can get its own worktree, applied only when you say so.</p></article>
+          <article><h3>Several projects</h3><p>Open two or more folders side by side with + or Ctrl+O, without restarting a single terminal. No sign-in, no setup screens.</p></article>
+          <article><h3>Back where you left</h3><p>Close the app and it opens straight on your folders, sessions and splits, as you left them.</p></article>
+          <article><h3>Hard to lose work</h3><p>Mouse back buttons cannot leave the workspace, closing a pane with a live agent asks twice, and quitting with sessions running asks first.</p></article>
+        </div>
       </section>
 
       <section class="why wrap" id="why" aria-labelledby="why-title">
@@ -229,9 +241,9 @@
         <h2 id="faq-title">Questions</h2>
         <div class="questions">
           <details><summary>Is DaveCode free?</summary><p>Yes. DaveCode is open source under MIT. You use your own agent subscriptions or API keys; DaveCode charges nothing on top.</p></details>
-          <details><summary>Why do I need a DaveCode account?</summary><p>The account identifies you across your machines, in the terminal and the desktop app. It holds your email and sign-in method only. Your agent logins, keys and code stay on your machine.</p></details>
-          <details><summary>Which agents work today?</summary><p>Claude Code, Codex CLI and Antigravity, plus Anthropic, OpenAI, Gemini and OpenAI-compatible API keys.</p></details>
-          <details><summary>Where does my work live?</summary><p>On your machine: a local SQLite database, an encrypted keyring and the <code>.davecode/</code> folder in your project. Only the agent you route to receives your prompt.</p></details>
+          <details><summary>Do I need a DaveCode account?</summary><p>Not for the desktop app: it opens straight on your folders and uses the logins your agent CLIs already have. The terminal version asks you to sign in once; the account holds your email and sign-in method only. Your agent logins, keys and code stay on your machine.</p></details>
+          <details><summary>Which agents work today?</summary><p>The orchestrator plans and delegates with Claude Code, Codex and Antigravity. Desktop panes also open OpenCode, Gemini CLI, GitHub Copilot, Qwen Code, Cursor CLI, Amp, Aider and Crush. The terminal version adds Anthropic, OpenAI, Gemini and OpenAI-compatible API keys.</p></details>
+          <details><summary>Where does my work live?</summary><p>On your machine: a local SQLite database, an encrypted keyring and, if you use the terminal runner, the <code>.davecode/</code> folder in your project. Only the agent you route to receives your prompt.</p></details>
           <details><summary>What is Davedit?</summary><p>Davedit is our native Rust and Tauri 2 desktop video editor. It runs locally on Windows with GPU compositing, pure-Rust audio cleanup, and a built-in MCP server (<code>dave-edit mcp</code>) so DaveCode, Claude Code, Codex and Gemini CLI can edit timelines directly. <a class="underline" href="/davedit.html">Learn more and download</a>.</p></details>
         </div>
       </section>
