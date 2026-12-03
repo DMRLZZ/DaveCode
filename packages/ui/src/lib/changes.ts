@@ -109,6 +109,12 @@ async function call(base: string, token: string, method: Method, path: string, b
 
 const ws = (id: string) => `/workspaces/${encodeURIComponent(id)}`;
 
+function withProject(path: string, projectId?: string): string {
+  if (!projectId) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}project=${encodeURIComponent(projectId)}`;
+}
+
 /**
  * Every workspace of the project, or null when this gateway has no changes review (404: not a
  * project, a remote gateway, an older version). Other failures (not a repository) throw.
@@ -116,9 +122,10 @@ const ws = (id: string) => `/workspaces/${encodeURIComponent(id)}`;
 export async function listWorkspaces(
   base: string,
   token: string,
+  projectId?: string,
 ): Promise<ChangesWorkspace[] | null> {
   try {
-    const json = await call(base, token, 'GET', '/workspaces');
+    const json = await call(base, token, 'GET', withProject('/workspaces', projectId));
     return parse<{ workspaces: ChangesWorkspace[] }>(
       z.object({ workspaces: z.array(workspaceSchema) }),
       json,
@@ -133,8 +140,12 @@ export async function createWorkspace(
   base: string,
   token: string,
   label: string,
+  projectId?: string,
 ): Promise<ChangesWorkspace> {
-  return parse(workspaceSchema, await call(base, token, 'POST', '/workspaces', { label }));
+  return parse(
+    workspaceSchema,
+    await call(base, token, 'POST', withProject('/workspaces', projectId), { label }),
+  );
 }
 
 export async function fetchDiff(
@@ -142,9 +153,13 @@ export async function fetchDiff(
   token: string,
   id: string,
   file?: string,
+  projectId?: string,
 ): Promise<ChangesDiff> {
   const query = file === undefined ? '' : `?path=${encodeURIComponent(file)}`;
-  return parse(diffSchema, await call(base, token, 'GET', `${ws(id)}/diff${query}`));
+  return parse(
+    diffSchema,
+    await call(base, token, 'GET', withProject(`${ws(id)}/diff${query}`, projectId)),
+  );
 }
 
 export async function suggestText(
@@ -152,9 +167,13 @@ export async function suggestText(
   token: string,
   id: string,
   agent?: ChangesSuggestion['by'],
+  projectId?: string,
 ): Promise<ChangesSuggestion> {
   const body = agent && agent !== 'davecode' ? { agent } : {};
-  return parse(suggestionSchema, await call(base, token, 'POST', `${ws(id)}/suggest`, body));
+  return parse(
+    suggestionSchema,
+    await call(base, token, 'POST', withProject(`${ws(id)}/suggest`, projectId), body),
+  );
 }
 
 export async function shipWorkspace(
@@ -162,8 +181,12 @@ export async function shipWorkspace(
   token: string,
   id: string,
   input: ShipInput,
+  projectId?: string,
 ): Promise<ShipResult> {
-  return parse(shipSchema, await call(base, token, 'POST', `${ws(id)}/ship`, input));
+  return parse(
+    shipSchema,
+    await call(base, token, 'POST', withProject(`${ws(id)}/ship`, projectId), input),
+  );
 }
 
 export async function mergeWorkspace(
@@ -171,10 +194,17 @@ export async function mergeWorkspace(
   token: string,
   id: string,
   message?: string,
+  projectId?: string,
 ): Promise<ChangesWorkspace> {
   return parse(
     workspaceSchema,
-    await call(base, token, 'POST', `${ws(id)}/merge`, message ? { message } : {}),
+    await call(
+      base,
+      token,
+      'POST',
+      withProject(`${ws(id)}/merge`, projectId),
+      message ? { message } : {},
+    ),
   );
 }
 
@@ -183,8 +213,14 @@ export async function removeWorkspace(
   token: string,
   id: string,
   deleteBranch: boolean,
+  projectId?: string,
 ) {
-  await call(base, token, 'DELETE', `${ws(id)}${deleteBranch ? '?deleteBranch=true' : ''}`);
+  await call(
+    base,
+    token,
+    'DELETE',
+    withProject(`${ws(id)}${deleteBranch ? '?deleteBranch=true' : ''}`, projectId),
+  );
 }
 
 // --- Patch parsing ----------------------------------------------------------------------------

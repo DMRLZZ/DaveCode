@@ -107,6 +107,7 @@ export function ChangesPanel({
   onSelect,
   onClose,
   agents,
+  projectId,
 }: {
   workspaces: ChangesWorkspace[] | undefined;
   error: string | undefined;
@@ -115,6 +116,7 @@ export function ChangesPanel({
   onClose: () => void;
   /** Installed agents that can write the commit message. */
   agents: readonly OrchestratorAgent[];
+  projectId?: string | undefined;
 }) {
   const [wide, setWide] = useState(false);
   const selected = workspaces?.find((w) => w.id === selectedId) ?? workspaces?.[0];
@@ -165,10 +167,11 @@ export function ChangesPanel({
           <WorkspaceList workspaces={workspaces} selectedId={selected?.id} onSelect={onSelect} />
           {selected && (
             <WorkspaceView
-              key={selected.id}
+              key={`${projectId ?? ''}:${selected.id}`}
               workspace={selected}
               checkoutBranch={checkout?.branch}
               agents={agents}
+              projectId={projectId}
               onRemoved={() => onSelect('main')}
             />
           )}
@@ -231,11 +234,13 @@ function WorkspaceView({
   workspace,
   checkoutBranch,
   agents,
+  projectId,
   onRemoved,
 }: {
   workspace: ChangesWorkspace;
   checkoutBranch: string | undefined;
   agents: readonly OrchestratorAgent[];
+  projectId?: string | undefined;
   onRemoved: () => void;
 }) {
   const [file, setFile] = useState<string>();
@@ -243,7 +248,7 @@ function WorkspaceView({
   const shownFile = exists ? file : undefined;
   // The patch is refetched whenever the file list or its counts change.
   const version = workspace.files.map((f) => `${f.path}:${f.additions}:${f.deletions}`).join('|');
-  const diff = useChangesDiff(workspace.id, shownFile, `${version}#${workspace.ahead}`);
+  const diff = useChangesDiff(workspace.id, shownFile, `${version}#${workspace.ahead}`, projectId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -300,6 +305,7 @@ function WorkspaceView({
         workspace={workspace}
         checkoutBranch={checkoutBranch}
         agents={agents}
+        projectId={projectId}
         onRemoved={onRemoved}
       />
     </div>
@@ -471,11 +477,13 @@ function ShipBox({
   workspace,
   checkoutBranch,
   agents,
+  projectId,
   onRemoved,
 }: {
   workspace: ChangesWorkspace;
   checkoutBranch: string | undefined;
   agents: readonly OrchestratorAgent[];
+  projectId?: string | undefined;
   onRemoved: () => void;
 }) {
   const actions = shipActions(workspace);
@@ -504,10 +512,15 @@ function ShipBox({
   const { mutate: suggestMutate } = suggest;
   // biome-ignore lint/correctness/useExhaustiveDependencies: once per workspace with changes
   useEffect(() => {
-    if (hasFiles && !message) suggestMutate({ id: workspace.id }, { onSuccess: fill });
-  }, [hasFiles, workspace.id]);
+    if (hasFiles && !message)
+      suggestMutate({ id: workspace.id, ...(projectId ? { projectId } : {}) }, { onSuccess: fill });
+  }, [hasFiles, workspace.id, projectId]);
 
-  const write = () => suggest.mutate({ id: workspace.id, agent: writer }, { onSuccess: fill });
+  const write = () =>
+    suggest.mutate(
+      { id: workspace.id, agent: writer, ...(projectId ? { projectId } : {}) },
+      { onSuccess: fill },
+    );
 
   const submit = () => {
     setResult(undefined);
@@ -515,6 +528,7 @@ function ShipBox({
       {
         id: workspace.id,
         ship: shipRequest(chosen, { message, title, body, draft }, workspace.dirty),
+        ...(projectId ? { projectId } : {}),
       },
       {
         onSuccess: (r) => {
@@ -670,7 +684,11 @@ function ShipBox({
               }
               onClick={() => {
                 setResult(undefined);
-                merge.mutate({ id: workspace.id, ...(workspace.dirty ? { message } : {}) });
+                merge.mutate({
+                  id: workspace.id,
+                  ...(workspace.dirty ? { message } : {}),
+                  ...(projectId ? { projectId } : {}),
+                });
               }}
               className="flex h-7 items-center gap-1 rounded border border-zinc-800 px-2 text-zinc-300 hover:bg-zinc-900 disabled:opacity-50"
             >
@@ -687,7 +705,11 @@ function ShipBox({
                 disabled={busy}
                 onClick={() =>
                   remove.mutate(
-                    { id: workspace.id, deleteBranch: false },
+                    {
+                      id: workspace.id,
+                      deleteBranch: false,
+                      ...(projectId ? { projectId } : {}),
+                    },
                     { onSuccess: onRemoved, onSettled: () => setConfirmRemove(false) },
                   )
                 }

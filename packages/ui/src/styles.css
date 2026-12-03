@@ -350,12 +350,25 @@
 }
 
 /*
- * The terminal workspace and the first-run setup are drawn with the zinc scale for dark mode.
- * In light mode the scale is turned around inside them, so every surface, line and text keeps
- * its contrast without a second set of classes; the few accents get their darker shade.
+ * The studio workspace uses layered obsidian neutrals in dark mode and warm studio paper
+ * in light mode so chrome, sidebar, cards and terminals stay calm and legible without glare.
  */
+.ws-invert {
+  --ws-frame: #09090b;
+  --ws-canvas: #0c0c0f;
+  --ws-surface: #121216;
+  --ws-elevated: #18181e;
+  --ws-border: rgb(255 255 255 / 0.08);
+  --ws-border-strong: rgb(255 255 255 / 0.16);
+}
 [data-theme="light"] .ws-invert {
   color-scheme: light;
+  --ws-frame: #f5f5f3;
+  --ws-canvas: #fbfbfa;
+  --ws-surface: #ffffff;
+  --ws-elevated: #f0f0ed;
+  --ws-border: rgb(24 24 27 / 0.09);
+  --ws-border-strong: rgb(24 24 27 / 0.18);
   --color-black: #ffffff;
   --color-white: #09090b;
   --color-zinc-50: #09090b;
@@ -373,8 +386,6 @@
   --color-emerald-400: #059669;
   --color-amber-300: #b45309;
   --color-sky-300: #0369a1;
-}
-[data-theme="light"] .ws-invert {
   --color-emerald-100: #065f46;
   --color-red-100: #991b1b;
 }

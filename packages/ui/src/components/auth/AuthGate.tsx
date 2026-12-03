@@ -9,6 +9,7 @@ import {
   signOutAccount,
   startAccountSignIn,
 } from '../../lib/account';
+import { terminalBridge } from '../../lib/desktop';
 import { getPreferences, updatePreferences } from '../../lib/preferences';
 import { navigate, parseLocation } from '../../lib/router';
 import { updateSettings, useSettings } from '../../lib/settings';
@@ -53,6 +54,18 @@ function GoogleMark() {
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  // The desktop app runs locally with the user's own CLIs: skip cloud sign-in completely.
+  if (terminalBridge()) {
+    return (
+      <AuthContext.Provider value={{ user: null, logout: () => {}, busy: false }}>
+        {children}
+      </AuthContext.Provider>
+    );
+  }
+  return <WebAuthGate>{children}</WebAuthGate>;
+}
+
+function WebAuthGate({ children }: { children: ReactNode }) {
   const settings = useSettings();
   const base = settings.gatewayUrl.replace(/\/+$/, '');
   const qc = useQueryClient();

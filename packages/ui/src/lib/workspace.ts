@@ -25,6 +25,8 @@ export interface WorkspaceSession {
   key: number;
   kind: PaneKind;
   name: string;
+  /** Open folder id this pane runs in (multi-folder workspace). */
+  projectId?: string;
   /** Isolated workspace (own worktree and branch) the pane runs in. */
   workspace?: string;
   /** Still running, but off the grid; found again in the sidebar. */
@@ -47,11 +49,13 @@ export type WorkspaceEvent =
       kind: PaneKind;
       /** Default name of the kind; numbered when taken. */
       label: string;
+      projectId?: string | undefined;
       workspace?: string | undefined;
       /** Put it next to this pane instead of where the grid has room. */
       split?: { near: number; direction: SplitDirection } | undefined;
     }
   | { type: 'close'; key: number }
+  | { type: 'close-project'; projectId: string }
   | { type: 'rename'; key: number; name: string }
   | { type: 'minimize'; key: number }
   | { type: 'restore'; key: number }
@@ -105,6 +109,7 @@ export function workspaceReducer(state: WorkspaceState, event: WorkspaceEvent): 
         kind: event.kind,
         name,
         minimized: false,
+        ...(event.projectId ? { projectId: event.projectId } : {}),
         ...(event.workspace ? { workspace: event.workspace } : {}),
       };
       const layout = event.split
@@ -123,6 +128,15 @@ export function workspaceReducer(state: WorkspaceState, event: WorkspaceEvent): 
       if (!has(state, event.key)) return state;
       const left = leave(state, event.key);
       return { ...left, sessions: state.sessions.filter((s) => s.key !== event.key) };
+    }
+    case 'close-project': {
+      const removed = state.sessions.filter((s) => s.projectId === event.projectId);
+      if (removed.length === 0) return state;
+      let next = state;
+      for (const session of removed) {
+        next = workspaceReducer(next, { type: 'close', key: session.key });
+      }
+      return next;
     }
     case 'rename': {
       const current = state.sessions.find((s) => s.key === event.key);
@@ -200,6 +214,8 @@ export interface SavedWorkspace {
   sidebar: boolean;
   /** What the agents of the next orchestrator run may do. */
   access: 'edit' | 'full';
+  /** Where the next orchestrator run executes (`auto`, `direct`, or `isolated`). */
+  workspaceMode?: 'auto' | 'direct' | 'isolated' | undefined;
 }
 
 const savedKey = z.number().int().min(1).max(1_000_000);
@@ -233,6 +249,10 @@ const savedSchema = z.object({
         key: savedKey,
         kind: z.enum(['shell', ...AGENT_IDS] as [PaneKind, ...PaneKind[]]),
         name: z.string().min(1).max(SESSION_NAME_MAX_LENGTH),
+        projectId: z
+          .string()
+          .regex(/^[a-f0-9]{16}$/)
+          .optional(),
         workspace: z
           .string()
           .regex(/^[a-z0-9]{4,24}$/)
@@ -246,6 +266,7 @@ const savedSchema = z.object({
   zoomed: savedKey.optional(),
   sidebar: z.boolean(),
   access: z.enum(['edit', 'full']),
+  workspaceMode: z.enum(['auto', 'direct', 'isolated']).optional(),
 });
 
 /** What the app handed back, if it is a saved workspace; anything else is ignored. */
@@ -257,7 +278,7 @@ export function parseSavedWorkspace(value: unknown): SavedWorkspace | undefined 
 /** What is worth keeping of the workspace, in the shape the app stores. */
 export function savedWorkspace(
   state: WorkspaceState,
-  prefs: Pick<SavedWorkspace, 'sidebar' | 'access'>,
+  prefs: Pick<SavedWorkspace, 'sidebar' | 'access' | 'workspaceMode'>,
 ): SavedWorkspace {
   return {
     version: 1,
@@ -266,6 +287,7 @@ export function savedWorkspace(
       kind: s.kind,
       name: s.name,
       minimized: s.minimized,
+      ...(s.projectId ? { projectId: s.projectId } : {}),
       ...(s.workspace ? { workspace: s.workspace } : {}),
     })),
     layout: state.layout,
@@ -273,6 +295,7 @@ export function savedWorkspace(
     ...(state.zoomed !== undefined ? { zoomed: state.zoomed } : {}),
     sidebar: prefs.sidebar,
     access: prefs.access,
+    ...(prefs.workspaceMode ? { workspaceMode: prefs.workspaceMode } : {}),
   };
 }
 

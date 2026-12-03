@@ -1,15 +1,10 @@
 # DaveCode: project state
 
-_Last updated: 2026-11-17_
+_Last updated: 2026-12-02_
 
 ## Current focus
 
-**v0.9.0 prepared on `feat/onboarding`** (v0.8.0 released): a first-run setup, every major CLI agent with YOLO mode, agent chats with per-turn diffs, terminal themes, light mode, the Windows shell choice, right-click paste and notifications, on top of a desktop workspace with a session sidebar, tiling panes (split, resize, rename, maximize, minimize) and an orchestrator thread with one live card per agent; isolated panes (one git worktree and branch per pane) with a Changes panel that reviews diffs and commits, pushes, opens pull requests or merges a pane back; the orchestrator (one objective split across Claude Code, Codex and Antigravity in git worktrees, applied on demand), real terminal panes in the desktop app, plus the monochrome terminal and desktop workspace with the bird mark, first-run
-setup, DaveCode accounts on Cloudflare (`davecode-auth` + D1 at `auth.davecode.app`),
-official vendor sign-in for Claude Code, Codex and Antigravity (`agy`), desktop installers
-for Windows, macOS and Linux, and the public site at `davecode.app` served from the
-`davecode-site` Cloudflare Worker. The CLI is published on npm as `@dmrlzz/davecode@0.8.0`
-(installed command `davecode`); 0.9.0 is not released yet.
+**Studio Workspace 1A (`feat/workspace-1a`)**: streamlined, multi-folder desktop studio workspace with zero cloud sign-in or dashboard clutter, instant resume into open folders/panes (no `welcome.html` trap or `.davecode/` setup prompt), unified `+` session picker per folder (no big "New Claude Code" button or Chats tab), in-workspace Settings modal, zero-git direct orchestrator mode (`auto` / `direct` / `isolated`) with T3-style automatic agent routing and per-task `rationale`, mouse Back/Forward navigation blocking, window close confirmation when sessions are running, and exact user-submission-armed terminal notifications.
 
 ## In progress
 

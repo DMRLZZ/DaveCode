@@ -7,6 +7,7 @@ import type {
   DaveEvent,
   OrchestratorAccess,
   OrchestratorAgent,
+  OrchestratorRequestedMode,
   OrchestratorRun,
   OrchestratorTask,
   RunTranscript,
@@ -116,6 +117,12 @@ async function call(
   return json;
 }
 
+function withProject(path: string, projectId?: string): string {
+  if (!projectId) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}project=${encodeURIComponent(projectId)}`;
+}
+
 /**
  * Which agents the orchestrator could drive, or null when this gateway has no orchestrator
  * (404: not a project, a remote gateway, an older version) or cannot be reached.
@@ -123,11 +130,12 @@ async function call(
 export async function fetchOrchestratorAgents(
   base: string,
   token: string,
+  projectId?: string,
 ): Promise<AgentAvailability[] | null> {
   try {
     const parsed = z
       .object({ agents: z.array(availabilitySchema) })
-      .safeParse(await call(base, token, 'GET', '/agents'));
+      .safeParse(await call(base, token, 'GET', withProject('/agents', projectId)));
     return parsed.success ? parsed.data.agents : null;
   } catch {
     return null;
@@ -138,10 +146,11 @@ export async function fetchOrchestratorAgents(
 export async function listOrchestratorRuns(
   base: string,
   token: string,
+  projectId?: string,
 ): Promise<OrchestratorRun[]> {
   const parsed = z
     .object({ runs: z.array(runSchema) })
-    .safeParse(await call(base, token, 'GET', '/runs'));
+    .safeParse(await call(base, token, 'GET', withProject('/runs', projectId)));
   if (!parsed.success) throw new ApiError(0, 'bad_response', 'Unexpected orchestrator response.');
   return parsed.data.runs as unknown as OrchestratorRun[];
 }
@@ -150,8 +159,11 @@ export async function getOrchestratorRun(
   base: string,
   token: string,
   id: string,
+  projectId?: string,
 ): Promise<OrchestratorRun> {
-  return parseRun(await call(base, token, 'GET', `/runs/${encodeURIComponent(id)}`));
+  return parseRun(
+    await call(base, token, 'GET', withProject(`/runs/${encodeURIComponent(id)}`, projectId)),
+  );
 }
 
 const transcriptSchema = z.object({
@@ -192,8 +204,9 @@ export async function startOrchestratorRun(
   base: string,
   token: string,
   input: StartRunInput,
+  projectId?: string,
 ): Promise<OrchestratorRun> {
-  return parseRun(await call(base, token, 'POST', '/runs', input));
+  return parseRun(await call(base, token, 'POST', withProject('/runs', projectId), input));
 }
 
 /**
@@ -509,6 +522,7 @@ export function startRequest(
   agents: AgentAvailability[] | null | undefined,
   planner?: OrchestratorAgent,
   access?: OrchestratorAccess,
+  workspaceMode?: OrchestratorRequestedMode,
 ): StartRunInput | null {
   const text = objective.trim();
   const installed = availableAgents(agents);
@@ -521,6 +535,7 @@ export function startRequest(
     ...(lead ? { planner: lead } : {}),
     // `edit` is the gateway's default; only the wider access is spelled out.
     ...(access === 'full' ? { access } : {}),
+    ...(workspaceMode ? { workspaceMode } : {}),
   };
 }
 

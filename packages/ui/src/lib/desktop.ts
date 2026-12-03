@@ -2,12 +2,33 @@ import type { AgentId } from './agents';
 
 export type PaneKind = 'shell' | AgentId;
 
+export interface DesktopProject {
+  id: string;
+  name: string;
+  path: string;
+  isGit: boolean;
+}
+
+export interface ProjectsSnapshot {
+  projects: DesktopProject[];
+  activeId?: string | undefined;
+}
+
+export interface ProjectsBridge {
+  list(): Promise<ProjectsSnapshot>;
+  add(): Promise<(ProjectsSnapshot & { added?: DesktopProject }) | undefined>;
+  remove(id: string): Promise<ProjectsSnapshot | undefined>;
+  select(id: string): Promise<ProjectsSnapshot | undefined>;
+  onChanged(listener: (snapshot: ProjectsSnapshot) => void): () => void;
+}
+
 export interface TerminalBridge {
-  /** `workspace` opens the pane in that isolated worktree instead of the project checkout. */
+  /** `projectId` picks which open folder the pane starts in; `workspace` opens in an isolated worktree. */
   open(request: {
     kind: PaneKind;
     cols: number;
     rows: number;
+    projectId?: string;
     workspace?: string;
   }): Promise<string>;
   write(request: { id: string; data: string }): Promise<void>;
@@ -43,6 +64,7 @@ interface DesktopBridge {
   platform?: string;
   terminal?: TerminalBridge;
   chooseProject?: () => Promise<void>;
+  projects?: ProjectsBridge;
   workspace?: WorkspaceBridge;
   preferences?: { load(): Promise<unknown>; save(value: unknown): Promise<unknown> };
   detectAgents?: () => Promise<unknown>;
@@ -63,6 +85,11 @@ export function terminalBridge(): TerminalBridge | undefined {
 /** Absent in a browser tab and in desktop apps older than 0.8. */
 export function workspaceBridge(): WorkspaceBridge | undefined {
   return desktop()?.workspace;
+}
+
+/** Multi-folder project manager owned by the desktop app. */
+export function projectsBridge(): ProjectsBridge | undefined {
+  return desktop()?.projects;
 }
 
 /** The operating system the desktop app runs on, or undefined in a browser tab. */
