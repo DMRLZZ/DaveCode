@@ -46,4 +46,21 @@ describe('direct folder snapshots', () => {
     const snap = await snapshotProjectFiles(missing);
     expect(snap.size).toBe(0);
   });
+
+  it('tracks binary files, nested POSIX paths and ignores case-insensitive build dirs', async () => {
+    mkdirSync(join(dir, 'a', 'b', 'c'), { recursive: true });
+    mkdirSync(join(dir, 'Node_Modules', 'x'), { recursive: true });
+    mkdirSync(join(dir, 'DIST'), { recursive: true });
+    writeFileSync(join(dir, 'a', 'b', 'c', 'bin.dat'), Buffer.from([0, 1, 2, 255, 0]));
+    writeFileSync(join(dir, 'Node_Modules', 'x', 'ignored.js'), 'ignored');
+    writeFileSync(join(dir, 'DIST', 'out.js'), 'ignored');
+
+    const before = await snapshotProjectFiles(dir);
+    expect([...before.keys()]).toEqual(['a/b/c/bin.dat']);
+    expect(diffProjectSnapshots(before, before)).toEqual([]);
+
+    writeFileSync(join(dir, 'a', 'b', 'c', 'bin.dat'), Buffer.from([0, 1, 3, 255, 0]));
+    const after = await snapshotProjectFiles(dir);
+    expect(diffProjectSnapshots(before, after)).toEqual(['a/b/c/bin.dat']);
+  });
 });

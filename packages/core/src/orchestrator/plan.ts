@@ -137,13 +137,15 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
     input.task.prompt,
     '',
   ];
+  const direct = input.workspaceMode === 'direct';
   if (input.retry) {
     lines.push(
-      'A first attempt at this task was cut off before it finished. Whatever it wrote is still in your copy of the repository: look at what is there first, keep what is right and finish the task.',
+      direct
+        ? 'A first attempt at this task was cut off before it finished. Whatever it wrote is still in the project folder: look at what is there first, keep what is right and finish the task.'
+        : 'A first attempt at this task was cut off before it finished. Whatever it wrote is still in your copy of the repository: look at what is there first, keep what is right and finish the task.',
       '',
     );
   }
-  const direct = input.workspaceMode === 'direct';
   if (deps.length > 0) {
     lines.push(
       direct
@@ -181,8 +183,9 @@ const dependencySchema = z.union([z.number(), z.string()]);
 
 const plannedTaskSchema = z.object({
   title: z.string().trim().min(1),
-  agent: z.string().optional(),
-  reason: z.string().optional(),
+  agent: z.string().nullish(),
+  reason: z.string().nullish(),
+  rationale: z.string().nullish(),
   prompt: z.string().trim().min(1),
   dependsOn: z.array(dependencySchema).nullish(),
 });
@@ -209,7 +212,15 @@ function dependencyIndex(value: number | string): number | undefined {
 }
 
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0 control bytes from LLM labels
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+
+function cleanInline(text: string): string {
+  return text.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function describeZodError(error: z.ZodError): string {
@@ -277,12 +288,12 @@ export function parsePlan(text: string, options: ParsePlanOptions): ParsePlanRes
       if (dep === undefined || dep < 1 || dep > planned.length || dep === index + 1) continue;
       deps.add(`t${dep}`);
     }
-    const rationale = p.reason
-      ? clip(p.reason.replace(/\s+/g, ' ').trim(), RATIONALE_MAX_LENGTH)
-      : '';
+    const rawReason = p.reason ?? p.rationale;
+    const rationale =
+      allowed && rawReason ? clip(cleanInline(rawReason), RATIONALE_MAX_LENGTH) : '';
     return {
       id: `t${index + 1}`,
-      title: clip(p.title.replace(/\s+/g, ' '), TITLE_MAX_LENGTH),
+      title: clip(cleanInline(p.title), TITLE_MAX_LENGTH),
       agent,
       ...(rationale ? { rationale } : {}),
       prompt: clip(p.prompt, PROMPT_MAX_LENGTH),

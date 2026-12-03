@@ -205,6 +205,7 @@ class OrchestratorEngine implements OrchestratorService {
           integrationBranch = await this.git.run(() => workspace.createIntegration(id, baseCommit));
         } catch (err) {
           if (requested === 'auto') {
+            await workspace.cleanup(id).catch(() => undefined);
             mode = 'direct';
             head = undefined;
           } else {
@@ -280,6 +281,12 @@ class OrchestratorEngine implements OrchestratorService {
       );
     }
     if (run.appliedAt) throw new OrchestratorError('not_appliable', 'The run was already applied.');
+    if (run.workspaceMode === 'direct') {
+      throw new OrchestratorError(
+        'not_appliable',
+        'Direct runs write changes straight to the project folder; there is no branch to apply.',
+      );
+    }
     if (!run.integrationBranch || !run.baseBranch) {
       throw new OrchestratorError('not_appliable', 'The run has no integration branch to apply.');
     }
@@ -452,11 +459,12 @@ class OrchestratorEngine implements OrchestratorService {
     task.status = 'running';
     task.startedAt = this.stamp();
     this.changed(run);
+    let beforeSnapshot: Map<string, string> | undefined;
     try {
       let ws: TaskWorkspace | undefined;
-      let beforeSnapshot: Map<string, string> | undefined;
       if (direct) {
         beforeSnapshot = await snapshotProjectFiles(this.options.projectDir);
+        if (signal.aborted) throw signal.reason;
         this.output(run.id, task.id, {
           kind: 'status',
           text: `Starting ${task.agent} directly in project folder`,
@@ -507,6 +515,10 @@ class OrchestratorEngine implements OrchestratorService {
       if (result.text.trim())
         task.summary = clip(result.text, ORCHESTRATOR_LIMITS.summaryMaxLength);
       if (!result.ok) {
+        if (direct && beforeSnapshot) {
+          const afterSnapshot = await snapshotProjectFiles(this.options.projectDir);
+          task.changedFiles = diffProjectSnapshots(beforeSnapshot, afterSnapshot);
+        }
         this.endTask(task, 'failed', result.error ?? `${task.agent} did not finish the task.`);
         return;
       }
@@ -535,6 +547,14 @@ class OrchestratorEngine implements OrchestratorService {
       }
       this.endTask(task, 'done');
     } catch (err) {
+      if (direct && beforeSnapshot) {
+        try {
+          const afterSnapshot = await snapshotProjectFiles(this.options.projectDir);
+          task.changedFiles = diffProjectSnapshots(beforeSnapshot, afterSnapshot);
+        } catch {
+          // Best-effort recording of partial direct edits.
+        }
+      }
       if (signal.aborted || isAbortError(err)) this.endTask(task, 'cancelled');
       else this.endTask(task, 'failed', errorText(err));
     } finally {
@@ -617,10 +637,12 @@ class OrchestratorEngine implements OrchestratorService {
       run.status = 'failed';
       run.error = INTERRUPTED_ERROR;
       run.updatedAt = stamp;
-      const { workspace } = this.options;
-      Promise.resolve()
-        .then(() => workspace.cleanup(run.id))
-        .catch(() => undefined);
+      if (run.workspaceMode !== 'direct') {
+        const { workspace } = this.options;
+        Promise.resolve()
+          .then(() => workspace.cleanup(run.id))
+          .catch(() => undefined);
+      }
     }
     void this.store.save(this.runs);
   }

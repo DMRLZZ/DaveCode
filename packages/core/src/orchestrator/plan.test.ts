@@ -203,7 +203,25 @@ describe('parsePlan', () => {
       task: { id: 't1', title: 'Hero', agent: 'agy', prompt: 'Create index.html', dependsOn: [] },
       tasks: [{ id: 't1', title: 'Hero', agent: 'agy' }],
       workspaceMode: 'direct',
+      retry: true,
     });
     expect(directTask).toContain('apply directly to the project folder');
+    expect(directTask).toContain('still in the project folder');
+  });
+
+  it('accepts null reason/agent and drops stale rationale when agent is reassigned', () => {
+    const result = parsePlan(
+      reply([
+        task('Clean', { agent: null, reason: null }),
+        task('Reassigned', { agent: 'agy', reason: 'Antigravity excels at layout' }),
+      ]),
+      { agents: ['claude', 'codex'], maxTasks: 3 },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tasks[0]?.agent).toBe('claude');
+    expect(result.tasks[0]?.rationale).toBeUndefined();
+    expect(result.tasks[1]?.agent).toBe('codex');
+    expect(result.tasks[1]?.rationale).toBeUndefined();
   });
 });

@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const IGNORED_DIRS = new Set([
@@ -18,6 +18,13 @@ const IGNORED_DIRS = new Set([
   '.nuxt',
   '.turbo',
   '.svelte-kit',
+  '.cache',
+  '.vite',
+  '.output',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.gradle',
   'coverage',
   'release',
   '.stage',
@@ -25,6 +32,8 @@ const IGNORED_DIRS = new Set([
   'venv',
   '__pycache__',
   'target',
+  'vendor',
+  'pods',
 ]);
 
 /** Skip large binary/media assets when hashing so snapshots stay fast on any folder. */
@@ -49,20 +58,35 @@ export async function snapshotProjectFiles(root: string): Promise<Map<string, st
     } catch {
       return;
     }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
       if (visited >= MAX_SNAPSHOT_FILES) return;
       if (entry.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue;
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (!isDir && !isFile) {
+        // Fallback for filesystems returning DT_UNKNOWN (never follow symlinks).
+        try {
+          const unknownInfo = await lstat(full);
+          if (unknownInfo.isSymbolicLink()) continue;
+          isDir = unknownInfo.isDirectory();
+          isFile = unknownInfo.isFile();
+        } catch {
+          continue;
+        }
+      }
+      if (isDir) {
+        if (IGNORED_DIRS.has(entry.name.toLowerCase())) continue;
         await walk(full, rel);
         continue;
       }
-      if (!entry.isFile()) continue;
+      if (!isFile) continue;
       visited += 1;
       try {
-        const info = await stat(full);
+        const info = await lstat(full);
+        if (info.isSymbolicLink() || !info.isFile()) continue;
         if (info.size > MAX_SNAPSHOT_FILE_BYTES) {
           result.set(rel, `size:${info.size}:${Math.trunc(info.mtimeMs)}`);
           continue;
