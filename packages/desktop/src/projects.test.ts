@@ -58,5 +58,27 @@ describe('ProjectsStore', () => {
     reloaded.remove(a.entry.id);
     expect(reloaded.snapshot().projects.map((p) => p.name)).toEqual(['app-b']);
     expect(reloaded.snapshot().activeId).toBe(b.entry.id);
+
+    reloaded.remove(b.entry.id);
+    expect(reloaded.snapshot()).toEqual({ projects: [] });
+    expect(reloaded.activePath()).toBeUndefined();
+  });
+
+  it('rejects non-existent paths and regular files, and prunes deleted folders cleanly', () => {
+    const userData = join(dir, 'user-validate');
+    const file = join(dir, 'readme.txt');
+    writeFileSync(file, 'not a dir');
+
+    const store = new ProjectsStore(userData);
+    expect(() => store.add(join(dir, 'missing'))).toThrow('not_a_directory');
+    expect(() => store.add(file)).toThrow('not_a_directory');
+    expect(store.snapshot().projects).toEqual([]);
+
+    const added = store.add(folderB);
+    expect(store.pathFor(added.entry.id)).toBe(folderB);
+    rmSync(folderB, { recursive: true, force: true });
+    expect(store.pathFor(added.entry.id)).toBeUndefined();
+    expect(store.activePath()).toBeUndefined();
+    expect(store.snapshot()).toEqual({ projects: [] });
   });
 });

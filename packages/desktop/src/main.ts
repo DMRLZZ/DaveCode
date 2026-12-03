@@ -1,6 +1,6 @@
 import { type ChildProcess, fork, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import {
@@ -49,7 +49,8 @@ let window: BrowserWindow | undefined;
 let backend: ChildProcess | undefined;
 let gateway: string | undefined;
 let projectsStore: ProjectsStore | undefined;
-let quitting = false;
+let closeConfirmed = false;
+let shuttingDown = false;
 let confirmingClose = false;
 const token = randomBytes(32).toString('hex');
 const bundle = app.isPackaged ? process.resourcesPath : join(__dirname, '..', '.stage');
@@ -67,11 +68,25 @@ function currentPreferences(): Preferences {
   return preferences;
 }
 
+function isExistingDir(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function sendToWindow(channel: string, ...args: unknown[]): void {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send(channel, ...args);
+  }
+}
+
 const terminals = new Terminals(
   runtimeDir,
   {
-    data: (id, data) => window?.webContents.send('terminal:data', id, data),
-    exit: (id, code) => window?.webContents.send('terminal:exit', id, code),
+    data: (id, data) => sendToWindow('terminal:data', id, data),
+    exit: (id, code) => sendToWindow('terminal:exit', id, code),
   },
   () => {
     const { shell: userShell, yolo } = currentPreferences();
@@ -134,7 +149,7 @@ function syncBackendProjects(): void {
   if (backend?.connected) {
     backend.send({
       type: 'projects',
-      projects: paths.length > 0 ? paths : [homedir()],
+      projects: paths,
       ...(active ? { active } : {}),
     });
   }
@@ -218,10 +233,9 @@ async function startWorkspace(): Promise<ChildProcess | undefined> {
   const store = getProjects();
   const folders = store.paths();
   const primary = store.activePath() ?? folders[0] ?? homedir();
-  const all = folders.length > 0 ? folders : [primary];
   checkpoint('starting-backend');
-  const { child, url } = await startBackend(primary, all);
-  if (quitting || !window) return undefined;
+  const { child, url } = await startBackend(primary, folders);
+  if (shuttingDown || !window || window.isDestroyed()) return undefined;
   gateway = new URL(url).origin;
   checkpoint('backend-ready');
   try {
@@ -243,10 +257,10 @@ async function addProjectDialog() {
     properties: ['openDirectory', 'createDirectory'],
   });
   const folder = selection.filePaths[0];
-  if (selection.canceled || !folder) return undefined;
+  if (selection.canceled || !folder || !isExistingDir(folder)) return undefined;
   const { entry, snapshot } = getProjects().add(folder);
   syncBackendProjects();
-  window.webContents.send('projects:changed', snapshot);
+  sendToWindow('projects:changed', snapshot);
   return { added: entry, ...snapshot };
 }
 
@@ -265,7 +279,7 @@ else {
       ?.slice('--project='.length);
     if (requested) {
       const full = resolve(requested);
-      if (existsSync(full)) getProjects().add(full);
+      if (isExistingDir(full)) getProjects().add(full);
     }
 
     window = new BrowserWindow({
@@ -285,23 +299,45 @@ else {
       },
     });
 
-    // Block mouse Back / Forward buttons (Windows & Linux app-command) from leaving the workspace.
+    // Block mouse Back / Forward buttons, trackpad swipes, and browser-back shortcuts from leaving the workspace.
     window.on('app-command', (event, command) => {
       if (command === 'browser-backward' || command === 'browser-forward') {
         event.preventDefault();
       }
     });
+    window.on('swipe', (event) => {
+      event.preventDefault();
+    });
     window.webContents.on('before-input-event', (event, input) => {
-      if (input.key === 'BrowserBack' || input.key === 'BrowserForward') {
+      const isBackForwardKey = input.key === 'BrowserBack' || input.key === 'BrowserForward';
+      const isWinLinuxNav =
+        process.platform !== 'darwin' &&
+        input.alt &&
+        !input.control &&
+        !input.meta &&
+        (input.key === 'ArrowLeft' || input.key === 'ArrowRight');
+      const isMacNav =
+        process.platform === 'darwin' &&
+        input.meta &&
+        !input.control &&
+        !input.alt &&
+        (input.key === '[' ||
+          input.key === ']' ||
+          input.key === 'ArrowLeft' ||
+          input.key === 'ArrowRight');
+      if (isBackForwardKey || isWinLinuxNav || isMacNav) {
         event.preventDefault();
       }
     });
+    window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) terminals.closeAll();
+    });
+    window.webContents.on('render-process-gone', () => {
+      terminals.closeAll();
+    });
 
-    // Confirm before closing the window when terminal sessions are actively running.
-    window.on('close', (event) => {
-      if (quitting || smokeOutput || terminals.size === 0) return;
-      event.preventDefault();
-      if (confirmingClose || !window) return;
+    const promptActiveClose = () => {
+      if (confirmingClose || !window || window.isDestroyed()) return;
       confirmingClose = true;
       const count = terminals.size;
       void dialog
@@ -318,13 +354,21 @@ else {
         .then(({ response }) => {
           confirmingClose = false;
           if (response === 0) {
-            quitting = true;
-            window?.close();
+            closeConfirmed = true;
+            shuttingDown = true;
+            void stopBackend().finally(() => app.exit(0));
           }
         })
         .catch(() => {
           confirmingClose = false;
         });
+    };
+
+    // Confirm before closing the window when terminal sessions are actively running.
+    window.on('close', (event) => {
+      if (closeConfirmed || shuttingDown || smokeOutput || terminals.size === 0) return;
+      event.preventDefault();
+      promptActiveClose();
     });
 
     window.on('closed', () => {
@@ -398,7 +442,7 @@ else {
       terminals.closeByProject(parsed.data);
       const snapshot = getProjects().remove(parsed.data);
       syncBackendProjects();
-      window?.webContents.send('projects:changed', snapshot);
+      sendToWindow('projects:changed', snapshot);
       return snapshot;
     });
     ipcMain.handle('projects:select', (event, id: unknown) => {
@@ -407,7 +451,7 @@ else {
       if (!parsed.success) return undefined;
       const snapshot = getProjects().select(parsed.data);
       syncBackendProjects();
-      window?.webContents.send('projects:changed', snapshot);
+      sendToWindow('projects:changed', snapshot);
       return snapshot;
     });
 
@@ -415,11 +459,26 @@ else {
       if (!fromGateway(event)) throw new Error('no_project');
       const { kind, cols, rows, projectId, workspace } = openSchema.parse(request);
       const store = getProjects();
-      const folder = store.pathFor(projectId) ?? store.activePath() ?? homedir();
+      let folder: string;
+      let ownerProjectId: string | undefined;
+      if (projectId !== undefined) {
+        const resolved = store.pathFor(projectId);
+        if (!resolved) throw new Error('unknown_project');
+        folder = resolved;
+        ownerProjectId = projectId;
+      } else {
+        const active = store.activePath();
+        if (active) {
+          folder = active;
+          ownerProjectId = store.snapshot().activeId;
+        } else {
+          folder = homedir();
+          ownerProjectId = undefined;
+        }
+      }
       // An isolated pane runs in its own worktree, which the gateway created under the home.
       const cwd = workspace ? paneWorkspaceDir(home, folder, workspace) : folder;
       if (!cwd || !existsSync(cwd)) throw new Error('no_workspace');
-      const ownerProjectId = projectId ?? store.snapshot().activeId;
       try {
         return terminals.open(kind, cwd, cols, rows, ownerProjectId);
       } catch (error) {
@@ -553,7 +612,7 @@ else {
       );
       if (child) {
         child.once('exit', () => {
-          if (backend !== child || quitting) return;
+          if (backend !== child || shuttingDown) return;
           backend = undefined;
           gateway = undefined;
           dialog.showErrorBox(
@@ -598,9 +657,14 @@ else {
   });
 
   app.on('before-quit', (event) => {
-    if (quitting) return;
+    if (shuttingDown) return;
     event.preventDefault();
-    quitting = true;
+    if (!closeConfirmed && !smokeOutput && terminals.size > 0 && window && !window.isDestroyed()) {
+      // Trigger the same confirmation flow as clicking the window close button.
+      window.close();
+      return;
+    }
+    shuttingDown = true;
     void stopBackend().finally(() => app.exit(0));
   });
 }

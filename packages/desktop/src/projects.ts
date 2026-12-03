@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
+
+function isExistingDir(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /** Stable 16-hex identifier for a folder path (lowercased on Windows). */
 export function projectKey(folder: string): string {
@@ -64,7 +72,7 @@ export class ProjectsStore {
         const legacy: unknown = JSON.parse(
           readFileSync(legacyLastProjectFile(this.userData), 'utf8'),
         );
-        if (typeof legacy === 'string' && existsSync(legacy)) {
+        if (typeof legacy === 'string' && isExistingDir(legacy)) {
           this.setFolders([legacy], projectKey(legacy));
           this.save();
         }
@@ -80,7 +88,7 @@ export class ProjectsStore {
     for (const candidate of raw) {
       const full = resolve(candidate);
       const id = projectKey(full);
-      if (seen.has(id) || !existsSync(full)) continue;
+      if (seen.has(id) || !isExistingDir(full)) continue;
       seen.add(id);
       kept.push(full);
       if (kept.length >= MAX_PROJECTS) break;
@@ -124,7 +132,7 @@ export class ProjectsStore {
 
   snapshot(): ProjectsSnapshot {
     // Re-filter deleted folders lazily on snapshot without throwing.
-    this.folders = this.folders.filter((f) => existsSync(f));
+    this.folders = this.folders.filter((f) => isExistingDir(f));
     const projects = this.folders.map((f) => this.toEntry(f));
     if (this.activeId && !projects.some((p) => p.id === this.activeId)) {
       this.activeId = projects[0]?.id;
@@ -133,7 +141,7 @@ export class ProjectsStore {
   }
 
   paths(): string[] {
-    return this.folders.filter((f) => existsSync(f));
+    return this.folders.filter((f) => isExistingDir(f));
   }
 
   activePath(): string | undefined {
@@ -142,12 +150,14 @@ export class ProjectsStore {
 
   pathFor(id?: string): string | undefined {
     const target = id ?? this.activeId;
-    if (!target) return this.folders[0];
-    return this.folders.find((f) => projectKey(f) === target);
+    if (!target) return this.paths()[0];
+    const match = this.folders.find((f) => projectKey(f) === target);
+    return match && isExistingDir(match) ? match : undefined;
   }
 
   add(folder: string): { entry: ProjectEntry; snapshot: ProjectsSnapshot } {
     const full = resolve(folder);
+    if (!isExistingDir(full)) throw new Error('not_a_directory');
     const id = projectKey(full);
     if (!this.folders.some((f) => projectKey(f) === id)) {
       this.folders = [...this.folders.slice(-(MAX_PROJECTS - 1)), full];

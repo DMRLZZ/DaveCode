@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   type ChangesService,
@@ -41,15 +41,29 @@ function report(code: string): Promise<void> {
   });
 }
 
+function isExistingDir(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function registerFolders(folders: string[], active?: string): void {
   const next = new Map<string, string>();
   for (const raw of folders) {
     const full = resolve(raw);
-    if (!existsSync(full)) continue;
+    if (!isExistingDir(full)) continue;
     next.set(projectKey(full), full);
   }
   approvedFolders.clear();
   for (const [id, folder] of next) approvedFolders.set(id, folder);
+  for (const [id, svc] of projectServices) {
+    if (approvedFolders.get(id) !== svc.folder) {
+      projectServices.delete(id);
+      void svc.orchestrator.close().catch(() => undefined);
+    }
+  }
   if (active) {
     const id = projectKey(resolve(active));
     if (approvedFolders.has(id)) activeProjectId = id;
@@ -64,7 +78,7 @@ function ensureServices(projectId?: string): ProjectServices | undefined {
   const id = projectId ?? activeProjectId;
   if (!id) return undefined;
   const folder = approvedFolders.get(id);
-  if (!folder || !existsSync(folder)) return undefined;
+  if (!folder || !isExistingDir(folder)) return undefined;
   const existing = projectServices.get(id);
   if (existing && existing.folder === folder) return existing;
   const env = process.env;
@@ -141,7 +155,8 @@ process.on('message', (message) => {
   started = true;
   const input = parsed.data;
   homeDir = input.home;
-  registerFolders([input.project, ...(input.projects ?? [])], input.project);
+  const initialFolders = input.projects ?? [input.project];
+  registerFolders(initialFolders, initialFolders.length > 0 ? input.project : undefined);
 
   void (async () => {
     runtime = await startRuntime({
