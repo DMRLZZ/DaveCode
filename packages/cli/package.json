@@ -70,7 +70,7 @@
     "@davecode/core": "workspace:*",
     "@davecode/server": "workspace:*",
     "@davecode/ui": "workspace:*",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "ink-testing-library": "^4.0.0"
   }
 }
