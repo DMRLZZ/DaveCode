@@ -62,7 +62,8 @@ const start = (extra: Partial<Parameters<typeof startRuntime>[0]> = {}) =>
 
 describe('orchestratorWorktreesDir', () => {
   it('keys the folder by the first 16 hex digits of the project path hash', () => {
-    const key = createHash('sha256').update(repo).digest('hex').slice(0, 16);
+    const normalized = process.platform === 'win32' ? repo.toLowerCase() : repo;
+    const key = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
     expect(orchestratorWorktreesDir(home, repo)).toBe(join(home, 'worktrees', key));
     expect(orchestratorWorktreesDir(home, join(tmp.path, 'other'))).not.toBe(
       orchestratorWorktreesDir(home, repo),

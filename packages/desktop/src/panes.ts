@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { AGENT_IDS, type AgentId } from './agents';
@@ -46,12 +47,24 @@ export function paneEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return clean;
 }
 
+const projectKey = (projectPath: string) =>
+  createHash('sha256').update(projectPath).digest('hex').slice(0, 16);
+
 /**
- * The worktree of isolated workspace `id` for `project`. Mirrors core's `paneWorkspacePath`
- * (the main bundle does not carry core); a test keeps the two in step.
+ * The worktree of isolated workspace `id` for `project`. Mirrors core's `paneWorkspacePath` and
+ * `projectKeyDir` (the main bundle does not carry core); a test keeps the two in step.
  */
-export function paneWorkspaceDir(home: string, project: string, id: string): string | undefined {
+export function paneWorkspaceDir(
+  home: string,
+  project: string,
+  id: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   if (!WORKSPACE_ID.test(id)) return undefined;
-  const key = createHash('sha256').update(resolve(project)).digest('hex').slice(0, 16);
-  return join(home, 'panes', key, id);
+  const parent = join(home, 'panes');
+  const resolved = resolve(project);
+  if (platform !== 'win32') return join(parent, projectKey(resolved), id);
+  const current = join(parent, projectKey(resolved.toLowerCase()));
+  const legacy = join(parent, projectKey(resolved));
+  return join(!existsSync(current) && existsSync(legacy) ? legacy : current, id);
 }

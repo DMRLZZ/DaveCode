@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /** Root of the global user brain and runtime state. Override with DAVECODE_HOME. */
 export function davecodeHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -51,4 +53,25 @@ export function projectPaths(root: string): ProjectPaths {
     architecture: join(dir, 'ARCHITECTURE.md'),
     taskGraph: join(dir, 'TASK_GRAPH.json'),
   };
+}
+
+const projectKey = (projectPath: string) =>
+  createHash('sha256').update(projectPath).digest('hex').slice(0, 16);
+
+/**
+ * Per-project state folder under `parent`, named by the first 16 hex digits of the project
+ * path's SHA-256. On Windows the path is lower-cased first, so `C:\Repo` and `c:\repo` share
+ * one folder. Folders created before that rule (0.9.0 and older) keep working: when only the
+ * case-preserving folder exists, it is returned instead.
+ */
+export function projectKeyDir(
+  parent: string,
+  projectDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolved = resolve(projectDir);
+  if (platform !== 'win32') return join(parent, projectKey(resolved));
+  const current = join(parent, projectKey(resolved.toLowerCase()));
+  const legacy = join(parent, projectKey(resolved));
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }

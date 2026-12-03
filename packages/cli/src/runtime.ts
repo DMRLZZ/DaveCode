@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -27,6 +26,7 @@ import {
   type OrchestratorService,
   ProjectBrain,
   ProjectBrainSource,
+  projectKeyDir,
   WorkspaceLock,
 } from '@davecode/core';
 import { type GatewayOptions, type ProjectInfo, startGateway } from '@davecode/server';
@@ -130,8 +130,7 @@ export function wireProject(
  * outside the repository, one folder per project (first 16 hex digits of its path's SHA-256).
  */
 export function orchestratorWorktreesDir(home: string, projectDir: string): string {
-  const key = createHash('sha256').update(resolve(projectDir)).digest('hex').slice(0, 16);
-  return join(home, 'worktrees', key);
+  return projectKeyDir(join(home, 'worktrees'), projectDir);
 }
 
 /**
