@@ -1,5 +1,5 @@
 import { Bell, Cpu, Palette, Terminal, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '../../lib/cn';
 import { desktopPlatform } from '../../lib/desktop';
 import { useInstalled } from '../../lib/installed';
@@ -27,16 +27,44 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const shells = useInstalled('shells');
   const windows = desktopPlatform() === 'win32';
   const [tab, setTab] = useState<Tab>('agents');
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusables = () =>
+      [
+        ...(dialogRef.current?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? []),
+      ].filter((el) => el.offsetParent !== null);
+    focusables()[0]?.focus();
+
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const items = focusables();
+        if (items.length === 0) return;
+        const first = items[0]!;
+        const last = items[items.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      previous?.focus();
+    };
   }, [onClose]);
 
   const tabs: { id: Tab; label: string; icon: typeof Cpu }[] = [
@@ -48,10 +76,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px] animate-fade-in"
+      style={{ backgroundColor: 'rgb(0 0 0 / 0.58)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[2px] animate-fade-in"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

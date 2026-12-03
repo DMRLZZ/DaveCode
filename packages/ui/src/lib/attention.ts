@@ -70,7 +70,7 @@ export class SignalScanner {
     const combined = this.carry + chunk;
     this.carry = '';
 
-    // Check for an unclosed OSC sequence at the tail so the next chunk can complete it.
+    // Check for an unclosed OSC sequence (or trailing lone ESC) at the tail so the next chunk can complete it.
     let processable = combined;
     const lastOsc = combined.lastIndexOf('\x1b]');
     if (lastOsc !== -1) {
@@ -82,6 +82,10 @@ export class SignalScanner {
           this.carry = combined.slice(lastOsc);
         }
       }
+    }
+    if (!this.carry && processable.endsWith('\x1b')) {
+      processable = processable.slice(0, -1);
+      this.carry = '\x1b';
     }
 
     const signals: TerminalSignal[] = [];
@@ -109,6 +113,7 @@ export class ActivityTracker {
   private resizedAt: number | undefined;
   private visibleChars = 0;
   private reported = false;
+  private ansiCarry = '';
 
   /** Arms tracking only when the user actually submits a command or prompt (Enter / newline). */
   submit(_now?: number): void {
@@ -117,6 +122,7 @@ export class ActivityTracker {
     this.lastOutput = undefined;
     this.visibleChars = 0;
     this.reported = false;
+    this.ansiCarry = '';
   }
 
   /** Suppresses redraw bursts emitted right after a pane/window resize. */
@@ -128,7 +134,24 @@ export class ActivityTracker {
   output(data: string, now: number): void {
     if (!this.armed) return;
     if (this.resizedAt !== undefined && now - this.resizedAt < RESIZE_QUIET_MS) return;
-    const visible = stripAnsi(data).replace(/\s+/g, '').length;
+    const combined = this.ansiCarry + data;
+    this.ansiCarry = '';
+    let processable = combined;
+    // Hold an unclosed ESC / OSC / CSI sequence across chunk boundaries so it cannot leak into visibleChars.
+    const lastEsc = combined.lastIndexOf('\x1b');
+    if (lastEsc !== -1) {
+      const tail = combined.slice(lastEsc);
+      const incompleteOsc =
+        tail.startsWith('\x1b]') && !tail.includes('\x07') && !tail.includes('\x1b\\');
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: CSI sequence tail check
+      const incompleteCsi = tail.startsWith('\x1b[') && !/^\x1b\[[0-?]*[ -/]*[@-~]/.test(tail);
+      const trailingEsc = tail === '\x1b';
+      if (incompleteOsc || incompleteCsi || trailingEsc) {
+        processable = combined.slice(0, lastEsc);
+        if (tail.length <= MAX_OSC_CARRY) this.ansiCarry = tail;
+      }
+    }
+    const visible = stripAnsi(processable).replace(/\s+/g, '').length;
     if (visible === 0) return;
     if (this.burstStart === undefined) this.burstStart = now;
     this.visibleChars += visible;
@@ -146,10 +169,17 @@ export class ActivityTracker {
       return false;
     }
     if (now - this.lastOutput < IDLE_MS) return false;
-    if (this.lastOutput - this.burstStart < MIN_BUSY_MS) return false;
-    if (this.visibleChars < MIN_VISIBLE_CHARS) return false;
-    this.reported = true;
+    const sustained =
+      this.lastOutput - this.burstStart >= MIN_BUSY_MS && this.visibleChars >= MIN_VISIBLE_CHARS;
+    // Once a burst has gone quiet, disarm even if it was too short (e.g. `ls`) so stale state
+    // cannot combine with unrelated output minutes later to trigger a false positive.
     this.armed = false;
+    this.burstStart = undefined;
+    this.lastOutput = undefined;
+    this.visibleChars = 0;
+    this.ansiCarry = '';
+    if (!sustained) return false;
+    this.reported = true;
     return true;
   }
 }

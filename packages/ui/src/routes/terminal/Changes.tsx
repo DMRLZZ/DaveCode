@@ -55,7 +55,7 @@ const STATUS_COLOR: Record<ChangedFile['status'], string> = {
 
 /** An isolated workspace takes its pane's accent (it is labelled with the agent's name). */
 export function workspaceAccent(workspace: Pick<ChangesWorkspace, 'label' | 'isolated'>): string {
-  if (!workspace.isolated) return '#ffffff';
+  if (!workspace.isolated) return 'var(--color-white)';
   return KINDS.find((k) => k.label === workspace.label)?.accent ?? '#a1a1aa';
 }
 

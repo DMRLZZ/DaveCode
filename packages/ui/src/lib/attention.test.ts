@@ -22,6 +22,11 @@ describe('SignalScanner', () => {
     const scanner = new SignalScanner();
     expect(scanner.scan('work\x1b]9;Build ')).toEqual([]);
     expect(scanner.scan('complete\x07next')).toEqual([{ message: 'Build complete' }]);
+
+    // Split right between ESC and ']'.
+    const splitEsc = new SignalScanner();
+    expect(splitEsc.scan('work\x1b')).toEqual([]);
+    expect(splitEsc.scan(']9;Split ESC\x07')).toEqual([{ message: 'Split ESC' }]);
   });
 
   it('never fires false alerts on split window titles or bare readline bells', () => {
@@ -103,5 +108,27 @@ describe('ActivityTracker', () => {
     tracker.submit(next);
     feed(tracker, next + 100, next + MIN_BUSY_MS + 500);
     expect(tracker.settled(next + MIN_BUSY_MS + 500 + IDLE_MS)).toBe(true);
+  });
+
+  it('disarms after a short command settles so unrelated later output never fires a false alert', () => {
+    const tracker = new ActivityTracker();
+    tracker.submit(0);
+    tracker.output('file1.ts file2.ts', 100);
+    expect(tracker.settled(100 + IDLE_MS)).toBe(false);
+
+    // Later spontaneous status output without a new submission must not trigger a notification.
+    const later = 60_000;
+    feed(tracker, later, later + 1000, 'spontaneous background log line '.repeat(4));
+    expect(tracker.settled(later + 1000 + IDLE_MS)).toBe(false);
+  });
+
+  it('ignores split OSC/CSI escape sequences across chunks when counting visible output', () => {
+    const tracker = new ActivityTracker();
+    tracker.submit(0);
+    for (let t = 100; t <= MIN_BUSY_MS + 1000; t += 500) {
+      tracker.output('\x1b]0;Claude Code ', t);
+      tracker.output('— thinking about project status\x07', t + 50);
+    }
+    expect(tracker.settled(MIN_BUSY_MS + 1050 + IDLE_MS)).toBe(false);
   });
 });

@@ -345,10 +345,7 @@ export function Pane({
   };
   const paste = async () => {
     const text = (await bridge.readClipboard?.()) ?? '';
-    if (text) {
-      if (text.includes('\r') || text.includes('\n')) activityRef.current?.submit(Date.now());
-      terminal.current?.paste(text);
-    }
+    if (text) terminal.current?.paste(text);
     terminal.current?.focus();
   };
   const onContextMenu = (event: React.MouseEvent) => {
@@ -468,6 +465,7 @@ export function Pane({
           {confirmClose ? (
             <button
               type="button"
+              ref={(el) => el?.focus()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={requestClose}
               onBlur={() => setConfirmClose(false)}

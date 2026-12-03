@@ -55,9 +55,10 @@ export function App() {
   const { sidebarOverlay } = useUi();
   const overlay = narrow && sidebarOverlay;
   const collapsed = narrow ? !sidebarOverlay : settings.sidebarCollapsed;
+  const desktop = Boolean(terminalBridge());
   const mainRef = useRef<HTMLElement>(null);
   const health = useHealth();
-  useGlobalShortcuts();
+  useGlobalShortcuts(!desktop);
 
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
 
@@ -69,9 +70,11 @@ export function App() {
         event.stopPropagation();
       }
     };
+    window.addEventListener('mousedown', blockHistoryButtons, true);
     window.addEventListener('mouseup', blockHistoryButtons, true);
     window.addEventListener('auxclick', blockHistoryButtons, true);
     return () => {
+      window.removeEventListener('mousedown', blockHistoryButtons, true);
       window.removeEventListener('mouseup', blockHistoryButtons, true);
       window.removeEventListener('auxclick', blockHistoryButtons, true);
     };
@@ -91,11 +94,10 @@ export function App() {
   }, [path]);
 
   // The desktop app is a focused studio workspace: never expose the legacy multi-page dashboard.
-  if (terminalBridge()) {
+  if (desktop) {
     return (
       <>
         <TerminalWorkspace active />
-        <ShortcutsDialog />
         <Toaster />
       </>
     );

@@ -165,7 +165,15 @@ export function Panes({ bridge, active }: { bridge: TerminalBridge; active: bool
       const activeProjectId = projSnap?.activeId ?? projects[0]?.id;
       const saved = parseSavedWorkspace(savedRaw);
       if (!saved) return finish(freshOpening(projects, activeProjectId));
-      const state = restoreWorkspace(saved) ?? freshOpening(projects, activeProjectId).state;
+      const restored = restoreWorkspace(saved) ?? freshOpening(projects, activeProjectId).state;
+      const state = activeProjectId
+        ? {
+            ...restored,
+            sessions: restored.sessions.map((s) =>
+              s.projectId ? s : { ...s, projectId: activeProjectId },
+            ),
+          }
+        : restored;
       finish({
         state,
         sidebar: saved.sidebar,
@@ -345,18 +353,21 @@ function Workspace({
   const workspaces = changesQuery.data ?? undefined;
   const gitChangesReady = Boolean(activeProject?.isGit) && workspaces !== undefined;
 
-  const checkedRestored = useRef(opening.restoredIsolated.size === 0);
+  const checkedProjects = useRef(new Set<string>());
   useEffect(() => {
-    if (checkedRestored.current || workspaces === undefined) return;
-    checkedRestored.current = true;
+    if (opening.restoredIsolated.size === 0 || workspaces === undefined) return;
+    const scopeKey = resolvedProjectId ?? '__default__';
+    if (checkedProjects.current.has(scopeKey)) return;
+    checkedProjects.current.add(scopeKey);
     const ids = new Set(workspaces.map((w) => w.id));
     for (const session of state.sessions) {
       if (!opening.restoredIsolated.has(session.key)) continue;
+      if ((session.projectId ?? resolvedProjectId) !== resolvedProjectId) continue;
       if (session.workspace && !ids.has(session.workspace)) {
         dispatch({ type: 'close', key: session.key });
       }
     }
-  }, [workspaces, state.sessions, opening.restoredIsolated]);
+  }, [workspaces, state.sessions, opening.restoredIsolated, resolvedProjectId]);
 
   const workspaceById = useMemo(
     () => new Map((workspaces ?? []).map((w) => [w.id, w])),
@@ -377,7 +388,9 @@ function Workspace({
     setView('terminals');
     const label = kindMeta(kind).label;
     const targetProject = projectId ? projectById.get(projectId) : activeProject;
-    if (!isolate || !targetProject?.isGit || !gitChangesReady) {
+    const canIsolateTarget =
+      Boolean(targetProject?.isGit) && (projectId === resolvedProjectId ? gitChangesReady : true);
+    if (!isolate || !canIsolateTarget) {
       dispatch({
         type: 'open',
         kind,
@@ -455,13 +468,31 @@ function Workspace({
 
   useEffect(() => {
     const key = state.focused;
-    if (view !== 'terminals' || key === undefined || !attention.has(key)) return;
+    if (!document.hasFocus() || view !== 'terminals' || key === undefined || !attention.has(key)) {
+      return;
+    }
     setAttention((current) => {
       const next = new Set(current);
       next.delete(key);
       return next;
     });
   }, [state.focused, view, attention]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      const { state: now, view: shown } = latest.current;
+      const key = now.focused;
+      if (shown !== 'terminals' || key === undefined) return;
+      setAttention((current) => {
+        if (!current.has(key)) return current;
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const onLive = useCallback((key: number, live: boolean) => {
     setLiveKeys((current) => {
@@ -554,6 +585,11 @@ function Workspace({
     () =>
       onNotificationClick((target) => {
         if (target.kind === 'pane') {
+          const session = latest.current.state.sessions.find((s) => s.key === target.key);
+          if (session?.projectId) {
+            setActiveProjectId(session.projectId);
+            void projectsBridge()?.select(session.projectId);
+          }
           setView('terminals');
           dispatch({ type: 'focus', key: target.key });
         } else if (target.kind === 'run') {
@@ -564,10 +600,13 @@ function Workspace({
     [],
   );
 
+  const runTargetGitReady =
+    Boolean(effectiveRunProject?.isGit) &&
+    (effectiveRunProjectId === resolvedProjectId ? gitChangesReady : true);
+
   const orchestrate = () => {
     // Non-git folders always run in direct/auto mode so the user never sees git errors.
-    const requestedMode: OrchestratorRequestedMode =
-      effectiveRunProject?.isGit && gitChangesReady ? workspaceMode : 'auto';
+    const requestedMode: OrchestratorRequestedMode = runTargetGitReady ? workspaceMode : 'auto';
     const input = startRequest(message, selection, availability, lead, access, requestedMode);
     if (!input || start.isPending) return;
     setStartError(undefined);
@@ -596,7 +635,7 @@ function Workspace({
         : state.sessions;
   const broadcast = () => {
     const text = message.trim();
-    if (!text) return;
+    if (!text || recipients.length === 0) return;
     for (const session of recipients) {
       const write = writers.current.get(session.key);
       if (!write) continue;
@@ -610,6 +649,7 @@ function Workspace({
   // --- Keyboard shortcuts ---------------------------------------------------------------------
   const shortcut = useRef<(event: KeyboardEvent) => void>(() => {});
   shortcut.current = (event) => {
+    if (settingsOpen) return;
     const action = workspaceAction(event);
     if (!action) return;
     if (action === 'sidebar') {
@@ -887,7 +927,12 @@ function Workspace({
                       onWriter={onWriter}
                       onLive={onLive}
                       onAttention={onAttention}
-                      onShowChanges={() => showChanges(session.workspace)}
+                      onShowChanges={() => {
+                        if (session.projectId && session.projectId !== resolvedProjectId) {
+                          handleSelectProject(session.projectId);
+                        }
+                        showChanges(session.workspace);
+                      }}
                     />
                   </div>
                 );
@@ -1033,7 +1078,7 @@ function Workspace({
                       onPlannerChange={setPlanner}
                     />
                     <WorkspaceModePill
-                      gitReady={Boolean(effectiveRunProject?.isGit) && gitChangesReady}
+                      gitReady={runTargetGitReady}
                       mode={workspaceMode}
                       onChange={setWorkspaceMode}
                     />
@@ -1070,7 +1115,12 @@ function Workspace({
                 )}
                 <button
                   type="submit"
-                  disabled={!message.trim() || start.isPending}
+                  disabled={
+                    !message.trim() ||
+                    start.isPending ||
+                    (mode === 'orchestrate' && selection.length === 0) ||
+                    (mode === 'broadcast' && recipients.length === 0)
+                  }
                   aria-label={mode === 'orchestrate' ? 'Start the run' : 'Send'}
                   title="Enter to send, Shift+Enter for a new line"
                   className="ml-auto flex h-7 items-center gap-1.5 rounded-md bg-zinc-100 px-3 text-[11.5px] font-medium text-black transition-colors hover:bg-white disabled:bg-[var(--ws-elevated)] disabled:text-zinc-500"

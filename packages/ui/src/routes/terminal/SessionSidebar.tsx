@@ -140,6 +140,7 @@ export function SessionSidebar({
 }) {
   /** Which folder id (or `'default'`) currently has its unified `+` menu open. */
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
+  const [confirmCloseKey, setConfirmCloseKey] = useState<number | undefined>(undefined);
   const [allKinds, setAllKinds] = useState(false);
   const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [allRuns, setAllRuns] = useState(false);
@@ -148,7 +149,10 @@ export function SessionSidebar({
   useEffect(() => {
     if (!menuFor) return;
     const onDown = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuFor(undefined);
+      const target = event.target as HTMLElement | null;
+      if (menuRef.current?.contains(target)) return;
+      if (target?.closest('[data-new-session-trigger]')) return;
+      setMenuFor(undefined);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenuFor(undefined);
@@ -328,9 +332,35 @@ export function SessionSidebar({
               <Minus aria-hidden className="size-3" />
             )}
           </RowButton>
-          <RowButton label={`Close ${session.name}`} onClick={() => onCloseSession(session.key)}>
-            <X aria-hidden className="size-3" />
-          </RowButton>
+          {confirmCloseKey === session.key ? (
+            <button
+              type="button"
+              ref={(el) => el?.focus()}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                setConfirmCloseKey(undefined);
+                onCloseSession(session.key);
+              }}
+              onBlur={() => setConfirmCloseKey(undefined)}
+              className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-medium text-red-400 hover:bg-red-500/30"
+            >
+              Close?
+            </button>
+          ) : (
+            <RowButton
+              label={`Close ${session.name}`}
+              onClick={() => {
+                if (session.live && session.kind !== 'shell') {
+                  setConfirmCloseKey(session.key);
+                  return;
+                }
+                onCloseSession(session.key);
+              }}
+            >
+              <X aria-hidden className="size-3" />
+            </RowButton>
+          )}
         </span>
       </li>
     );
@@ -378,6 +408,7 @@ export function SessionSidebar({
           {projects.length === 0 && (
             <button
               type="button"
+              data-new-session-trigger
               aria-label="New session"
               title="New session"
               onClick={() => setMenuFor((cur) => (cur === 'default' ? undefined : 'default'))}
@@ -456,6 +487,7 @@ export function SessionSidebar({
                     <span className="flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
+                        data-new-session-trigger
                         aria-label={`New session in ${project.name}`}
                         aria-expanded={isMenuOpen}
                         title={`New agent or terminal in ${project.name}`}
@@ -482,7 +514,7 @@ export function SessionSidebar({
                             event.stopPropagation();
                             onRemoveProject(project.id);
                           }}
-                          className="hidden rounded p-1 text-zinc-500 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100 group-hover:flex"
+                          className="hidden rounded p-1 text-zinc-500 transition-colors hover:bg-[var(--ws-elevated)] hover:text-zinc-100 group-focus-within:flex group-hover:flex"
                         >
                           <X aria-hidden className="size-3" />
                         </button>

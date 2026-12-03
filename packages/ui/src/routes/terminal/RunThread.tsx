@@ -471,7 +471,10 @@ function AgentCard({
           {title}
         </p>
         {rationale && (
-          <p className="mt-0.5 truncate text-[11px] text-zinc-500" title={rationale}>
+          <p
+            className={cn('mt-0.5 text-[11px] text-zinc-500', !expanded && 'truncate')}
+            title={rationale}
+          >
             {rationale}
           </p>
         )}
